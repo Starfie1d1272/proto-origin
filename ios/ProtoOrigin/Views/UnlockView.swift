@@ -8,9 +8,15 @@ struct UnlockView: View {
     @State private var setupPassword: String = ""
     @State private var confirmPassword: String = ""
 
+    @State private var showRestore = false
+    @State private var joinSync = false
+
     var body: some View {
         ZStack {
             palette.bg.ignoresSafeArea()
+                .onTapGesture {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
 
             // 低透明度终末地泰拉语背景水印 (.ef-watermark.ef-script)
             TerraScriptText(text: "ENDFIELD", size: 28, tracking: 3.5, color: palette.ink.opacity(0.055))
@@ -25,9 +31,8 @@ struct UnlockView: View {
                             Circle()
                                 .fill(palette.accent)
                                 .frame(width: 7, height: 7)
-                            LocalizedLabel(raw: "\(viewModel.payload.vaultName) · 本地加密", lang: viewModel.language, size: 12, weight: .medium)
+                            LocalizedLabel(raw: "\(viewModel.store.id == "primary-vault" ? "主保险库" : String(viewModel.store.id.prefix(8))) · 本地加密", lang: viewModel.language, size: 12, weight: .medium)
                                 .foregroundStyle(palette.ink)
-                            EndfieldIcon(.down, size: 12, color: palette.muted)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -37,21 +42,23 @@ struct UnlockView: View {
 
                         Spacer()
 
-                        Button {
-                            Task { await viewModel.triggerAutoFaceIDUnlock() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                EndfieldIcon(.faceid, size: 14, color: palette.volt)
-                                LocalizedLabel(.unlockHint, lang: viewModel.language, size: 11, weight: .medium)
-                                    .foregroundStyle(palette.volt)
+                        if viewModel.canRetryFaceID {
+                            Button {
+                                Task { await viewModel.triggerAutoFaceIDUnlock() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    EndfieldIcon(.faceid, size: 14, color: palette.volt)
+                                    Text(viewModel.isAuthenticatingFaceID ? L10n.text(.unlockHint, lang: viewModel.language) : "Face ID")
+                                        .font(.system(size: 11, weight: .medium)).foregroundStyle(palette.volt)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color.black)
+                                .overlay(Capsule().stroke(palette.volt.opacity(0.8), lineWidth: 1))
+                                .clipShape(Capsule())
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.black)
-                            .overlay(Capsule().stroke(palette.volt.opacity(0.8), lineWidth: 1))
-                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 12)
@@ -98,6 +105,7 @@ struct UnlockView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
 
                         SecureField("设置主密码（至少 4 位）", text: $setupPassword)
+                            .textContentType(.newPassword)
                             .font(.system(size: 14))
                             .foregroundStyle(palette.ink)
                             .textInputAutocapitalization(.never)
@@ -109,6 +117,7 @@ struct UnlockView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
 
                         SecureField("确认主密码", text: $confirmPassword)
+                            .textContentType(.newPassword)
                             .font(.system(size: 14))
                             .foregroundStyle(palette.ink)
                             .textInputAutocapitalization(.never)
@@ -131,8 +140,9 @@ struct UnlockView: View {
                                 return
                             }
                             viewModel.createInitialVault(masterPassword: setupPassword, vaultName: newVaultName)
+                            if joinSync && viewModel.isUnlocked { viewModel.selectedTab = .sync }
                         } label: {
-                            Text("创建本地加密保险库")
+                            Text(joinSync ? "建库并前往配对" : "创建本地加密保险库")
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(palette.onAccent)
                                 .frame(maxWidth: .infinity, minHeight: 48)
@@ -147,35 +157,6 @@ struct UnlockView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14))
                     .padding(.horizontal, 20)
                 } else {
-                    // 多端联动待审批卡（仅真实收到请求时显示）
-                    if let pending = viewModel.payload.pendingApprovals.first {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                HStack(spacing: 6) {
-                                    EndfieldIcon(.sync, size: 14, color: palette.marker)
-                                    LocalizedLabel(.pendingApproval, lang: viewModel.language, size: 12, weight: .bold)
-                                        .foregroundStyle(palette.marker)
-                                }
-                                Spacer()
-                                Text(pending.sourceDevice)
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(palette.marker)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(palette.selected)
-                                    .clipShape(Capsule())
-                            }
-                            Text(pending.summary)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(palette.ink)
-                        }
-                        .padding(14)
-                        .background(palette.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.accent, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(.horizontal, 20)
-                    }
-
                     Spacer()
 
                     // 低摩擦主密码兜底区
@@ -184,8 +165,10 @@ struct UnlockView: View {
                             Group {
                                 if viewModel.showMasterPassword {
                                     TextField(L10n.text(.masterPasswordPlaceholder, lang: viewModel.language), text: $viewModel.masterPasswordInput)
+                                        .textContentType(.password)
                                 } else {
                                     SecureField(L10n.text(.masterPasswordPlaceholder, lang: viewModel.language), text: $viewModel.masterPasswordInput)
+                                        .textContentType(.password)
                                 }
                             }
                             .font(.system(size: 14))
@@ -224,16 +207,33 @@ struct UnlockView: View {
                                 .foregroundStyle(palette.danger)
                         }
 
-                        HStack(spacing: 16) {
-                            LocalizedLabel(.switchVault, lang: viewModel.language, size: 12, weight: .medium)
-                                .foregroundStyle(palette.muted)
-                            Text("·").foregroundStyle(palette.faint)
-                            LocalizedLabel(.restoreOrJoin, lang: viewModel.language, size: 12, weight: .medium)
-                                .foregroundStyle(palette.muted)
-                        }
                     }
                     .padding(.horizontal, 20)
                 }
+
+                HStack(spacing: 20) {
+                    Menu {
+                        ForEach(viewModel.vaultIDs, id: \.self) { id in
+                            Button(id == "primary-vault" ? "主保险库" : "保险库 \(id.prefix(8))") {
+                                joinSync = false
+                                viewModel.selectVault(id)
+                                Task { await viewModel.triggerAutoFaceIDUnlock() }
+                            }
+                        }
+                        Button("新建本机库", systemImage: "plus") {
+                            joinSync = false
+                            viewModel.selectVault(nil)
+                        }
+                        Button("加入同步库", systemImage: "arrow.triangle.2.circlepath") {
+                            joinSync = true
+                            viewModel.selectVault(nil)
+                        }
+                    } label: {
+                        LocalizedLabel(.switchVault, lang: viewModel.language, size: 12, weight: .medium)
+                    }
+                    Button("从文件恢复") { showRestore = true }
+                }
+                .font(.footnote).foregroundStyle(palette.marker).padding(.top, 12)
 
                 Spacer().frame(height: 22)
 
@@ -254,8 +254,8 @@ struct UnlockView: View {
                 .padding(.bottom, 16)
             }
         }
-        .onTapGesture {
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        .sheet(isPresented: $showRestore) {
+            BackupRestoreSheetView(viewModel: viewModel).environment(\.palette, palette)
         }
     }
 }

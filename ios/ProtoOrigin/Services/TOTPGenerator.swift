@@ -11,7 +11,29 @@ enum TOTPGenerator {
     }
 
     static func generate(secretInput: String, now: Date = Date(), period: Int = 30, digits: Int = 6) -> CodeResult? {
-        let rawSecret = extractSecret(from: secretInput)
+        var rawSecret = secretInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var digits = digits
+        var period = period
+        var algorithm = "SHA1"
+        if rawSecret.lowercased().hasPrefix("otpauth://") {
+            guard let url = URLComponents(string: rawSecret), url.host?.lowercased() == "totp",
+                  let params = url.queryItems else { return nil }
+            for param in params {
+                guard let value = param.value else { return nil }
+                switch param.name.lowercased() {
+                case "secret": rawSecret = value
+                case "digits":
+                    guard let n = Int(value) else { return nil }
+                    digits = n
+                case "period":
+                    guard let n = Int(value) else { return nil }
+                    period = n
+                case "algorithm": algorithm = value.uppercased()
+                default: break
+                }
+            }
+        }
+        guard period > 0, [6, 8].contains(digits), now.timeIntervalSince1970 >= 0 else { return nil }
         guard let keyData = decodeBase32(rawSecret), !keyData.isEmpty else {
             return nil
         }
@@ -23,8 +45,14 @@ enum TOTPGenerator {
         var bigEndianCounter = counter.bigEndian
         let counterData = Data(bytes: &bigEndianCounter, count: MemoryLayout<UInt64>.size)
 
-        let hmac = HMAC<Insecure.SHA1>.authenticationCode(for: counterData, using: SymmetricKey(data: keyData))
-        let digest = Array(hmac)
+        let key = SymmetricKey(data: keyData)
+        let digest: [UInt8]
+        switch algorithm {
+        case "SHA1": digest = Array(HMAC<Insecure.SHA1>.authenticationCode(for: counterData, using: key))
+        case "SHA256": digest = Array(HMAC<SHA256>.authenticationCode(for: counterData, using: key))
+        case "SHA512": digest = Array(HMAC<SHA512>.authenticationCode(for: counterData, using: key))
+        default: return nil
+        }
         let offset = Int(digest[digest.count - 1] & 0x0F)
         let truncated =
             (UInt32(digest[offset] & 0x7F) << 24) |
@@ -32,22 +60,12 @@ enum TOTPGenerator {
             (UInt32(digest[offset + 2]) << 8) |
             UInt32(digest[offset + 3])
 
-        let modulo = UInt32(pow(10.0, Double(digits)))
+        let modulo: UInt32 = digits == 6 ? 1_000_000 : 100_000_000
         let otp = truncated % modulo
         let code = String(format: "%0\(digits)u", otp)
         let formatted = digits == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code
 
         return CodeResult(code: code, formatted: formatted, remainingSeconds: remaining, period: period)
-    }
-
-    private static func extractSecret(from input: String) -> String {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.lowercased().hasPrefix("otpauth://"),
-           let components = URLComponents(string: trimmed),
-           let secret = components.queryItems?.first(where: { $0.name.lowercased() == "secret" })?.value {
-            return secret
-        }
-        return trimmed
     }
 
     static func decodeBase32(_ input: String) -> Data? {

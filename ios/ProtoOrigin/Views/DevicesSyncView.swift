@@ -7,6 +7,9 @@ struct DevicesSyncView: View {
     @State private var showPairSheet = false
     @State private var relayInput: String = ""
 
+    @State private var revoking: SyncDevice?
+    @State private var disconnecting = false
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
@@ -81,8 +84,7 @@ struct DevicesSyncView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
                             Button {
-                                viewModel.updateRelayEndpoint(relayInput)
-                                Task { await viewModel.triggerSyncNow() }
+                                Task { await viewModel.updateRelayEndpoint(relayInput) }
                             } label: {
                                 Text("绑定")
                                     .font(.system(size: 12, weight: .bold))
@@ -97,7 +99,7 @@ struct DevicesSyncView: View {
                         }
                     } else {
                         HStack {
-                            Text("\(viewModel.payload.relayEndpoint) · \(viewModel.activeEntries.count) 条已对齐")
+                            Text("\(viewModel.payload.relayEndpoint) · \(viewModel.payload.journal.dirty.count) 项待上传")
                                 .font(EndfieldTypography.mono(size: 11))
                                 .foregroundStyle(palette.muted)
                                 .lineLimit(1)
@@ -119,6 +121,9 @@ struct DevicesSyncView: View {
                             .buttonStyle(.plain)
                         }
 
+                        if viewModel.payload.activePairing == nil {
+                            Button("断开中继", role: .destructive) { disconnecting = true }.font(.caption)
+                        }
                         if let detail = viewModel.relayStatusDetail {
                             Text(detail)
                                 .font(.system(size: 11))
@@ -161,8 +166,23 @@ struct DevicesSyncView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
 
+                ForEach(viewModel.payload.journal.conflicts.keys.sorted(), id: \.self) { id in
+                    if let remote = viewModel.payload.journal.conflicts[id] {
+                        ConflictView(viewModel: viewModel, remote: remote)
+                    }
+                }
+                ForEach(viewModel.remoteGrants) { grant in
+                    HStack {
+                        Text(grant.summary).font(.caption).foregroundStyle(palette.ink)
+                        Spacer()
+                        Button(grant.paused ? "恢复" : "暂停") {
+                            Task { await viewModel.manageGrant(grant, action: grant.paused ? .resume : .pause) }
+                        }
+                        Button("撤销", role: .destructive) { Task { await viewModel.manageGrant(grant, action: .revoke) } }
+                    }
+                }
                 // 待审批多端请求（简明 批准 / 拒绝）
-                ForEach(viewModel.payload.pendingApprovals) { req in
+                ForEach(viewModel.pendingApprovals) { req in
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
                             HStack(spacing: 6) {
@@ -182,12 +202,7 @@ struct DevicesSyncView: View {
 
                         HStack(spacing: 8) {
                             Button {
-                                Task {
-                                    if viewModel.bioAuth.canEvaluateBiometrics() {
-                                        try? await viewModel.bioAuth.evaluateFaceID(reason: "批准跨端授权请求")
-                                    }
-                                    viewModel.resolveApproval(req, approved: true)
-                                }
+                                Task { await viewModel.resolveApproval(req, approved: true) }
                             } label: {
                                 LocalizedLabel(.approve, lang: viewModel.language, size: 12, weight: .bold)
                                     .foregroundStyle(palette.onAccent)
@@ -198,7 +213,7 @@ struct DevicesSyncView: View {
                             }
 
                             Button {
-                                viewModel.resolveApproval(req, approved: false)
+                                Task { await viewModel.resolveApproval(req, approved: false) }
                             } label: {
                                 LocalizedLabel(.deny, lang: viewModel.language, size: 12, weight: .medium)
                                     .foregroundStyle(palette.danger)
@@ -222,12 +237,7 @@ struct DevicesSyncView: View {
                 VStack(spacing: 0) {
                     Toggle(isOn: Binding(
                         get: { viewModel.payload.pushContinuityEnabled },
-                        set: { newVal in
-                            var p = viewModel.payload
-                            p.pushContinuityEnabled = newVal
-                            // 通过 ViewModel 持久化
-                            updateContinuity(push: newVal, remote: p.remoteApprovalEnabled)
-                        }
+                        set: { enabled in viewModel.update("CONTINUITY_PUSH") { $0.pushContinuityEnabled = enabled } }
                     )) {
                         LocalizedLabel(.crossDevicePush, lang: viewModel.language, size: 12, weight: .medium)
                             .foregroundStyle(palette.ink)
@@ -241,8 +251,11 @@ struct DevicesSyncView: View {
 
                     Toggle(isOn: Binding(
                         get: { viewModel.payload.remoteApprovalEnabled },
-                        set: { newVal in
-                            updateContinuity(push: viewModel.payload.pushContinuityEnabled, remote: newVal)
+                        set: { enabled in
+                            if viewModel.update("CONTINUITY_APPROVAL", { $0.remoteApprovalEnabled = enabled }), !enabled {
+                                viewModel.pendingApprovals = []
+                                viewModel.remoteGrants = []
+                            }
                         }
                     )) {
                         LocalizedLabel(.remoteApproval, lang: viewModel.language, size: 12, weight: .medium)
@@ -279,7 +292,7 @@ struct DevicesSyncView: View {
                             Spacer()
                             if !dev.isCurrentDevice {
                                 Button {
-                                    viewModel.revokeDevice(dev)
+                                    revoking = dev
                                 } label: {
                                     LocalizedLabel(.revoke, lang: viewModel.language, size: 11, weight: .medium)
                                         .foregroundStyle(palette.danger)
@@ -312,6 +325,15 @@ struct DevicesSyncView: View {
             .padding(.bottom, 20)
         }
         .background(palette.bg.ignoresSafeArea())
+        .confirmationDialog("断开中继并保留本机条目？未上传的更改将保留在本机，重新配对时会重新比对。", isPresented: $disconnecting, titleVisibility: .visible) {
+            Button("断开中继", role: .destructive) { viewModel.disconnect() }
+        }
+        .confirmationDialog("撤销设备", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
+                            presenting: revoking) { device in
+            Button("撤销设备", role: .destructive) { Task { await viewModel.revokeDevice(device) } }
+        } message: { device in
+            Text("「\(device.name)」将无法继续同步，已下载的条目仍保留在该设备。")
+        }
         .sheet(isPresented: $showPairSheet) {
             PairingSheetView(viewModel: viewModel)
                 .environment(\.palette, palette)
@@ -336,9 +358,5 @@ struct DevicesSyncView: View {
                 Text("中继主机 \(cert.host) 使用了未在系统受信任根列表内的自签名证书。\n\nSHA-256 指纹：\n\(RelaySyncService.formatFingerprintBlocks(cert.sha256))\n\n确认这是你部署的个人中继后可钉扎信任。")
             }
         }
-    }
-
-    private func updateContinuity(push: Bool, remote: Bool) {
-        viewModel.setContinuity(push: push, remote: remote)
     }
 }

@@ -13,7 +13,7 @@ enum PairingInviteError: LocalizedError, Equatable {
         case .invalidPrefix: return "接入码格式无效，需以 po1: 开头"
         case .corruptedPayload: return "接入码内容损坏，请重新扫码或复制"
         case .unsupportedVersion: return "不支持的接入码版本，请升级客户端"
-        case .invalidRelayURL: return "中继服务器地址无效（需为有效的 HTTPS/局域网地址）"
+        case .invalidRelayURL: return "中继服务器地址无效（需为有效的 HTTPS 地址）"
         case .invalidFingerprint: return "公钥指纹无效，需为完整的 64 位十六进制"
         }
     }
@@ -21,6 +21,7 @@ enum PairingInviteError: LocalizedError, Equatable {
 
 enum RelayAPIError: LocalizedError {
     case untrustedCertificate(host: String, sha256: String)
+    case stale(RelayRemoteRecord)
     case serverError(status: Int, code: String)
     case invalidResponse(String)
     case pairingDeliveryInvalid(String)
@@ -29,6 +30,7 @@ enum RelayAPIError: LocalizedError {
         switch self {
         case .untrustedCertificate:
             return "检测到局域网自签名证书，请先信任并钉扎证书"
+        case .stale: return "记录已在其他设备上修改"
         case .serverError(let status, let code):
             switch code {
             case "NOT_BOUND": return "中继尚未绑定任何协议库，请先在桌面端绑定"
@@ -37,7 +39,7 @@ enum RelayAPIError: LocalizedError {
             case "PAIRING_NOT_FOUND": return "未找到对应的配对请求"
             case "DEVICE_REVOKED": return "该设备同步权限已被撤销"
             case "AUTH_INVALID": return "设备认证失败，请重新配对"
-            case "CURSOR_INVALID": return "同步游标失效，正在重新对齐"
+            case "CURSOR_INVALID": return "中继代次已变化，请断开并重新配对"
             default: return "中继错误 (\(status)): \(code)"
             }
         case .invalidResponse(let msg), .pairingDeliveryInvalid(let msg):
@@ -57,10 +59,10 @@ enum PairingClaimResult {
     case rejected
     case expired
     case cancelled
-    case approved(SyncSession, approverFingerprint: String)
+    case approved(SyncSession)
 }
 
-struct RelayRemoteRecord: Decodable {
+struct RelayRemoteRecord: Codable {
     let id: String
     let version: Int
     let body: String
@@ -68,24 +70,25 @@ struct RelayRemoteRecord: Decodable {
 }
 
 struct RelayDeviceInfo: Decodable {
-    let id: String
+    let id: UUID
     let label: String
     let fingerprint: String
     let revoked: Bool
+    let sign_pk: String?
+    let box_pk: String?
 }
 
-enum RelayHealthResult: Equatable {
-    case connected
-    case untrustedCertificate(host: String, sha256: String)
-    case failed(String)
-}
-
-private final class RelayPinningSessionDelegate: NSObject, URLSessionDelegate {
+private final class RelayPinningSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let pinnedSHA256: String?
     var capturedUntrustedCert: (host: String, sha256: String)?
 
     init(pinnedSHA256: String?) {
         self.pinnedSHA256 = pinnedSHA256?.lowercased()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 
     func urlSession(
@@ -100,7 +103,7 @@ private final class RelayPinningSessionDelegate: NSObject, URLSessionDelegate {
         }
 
         var cfError: CFError?
-        if SecTrustEvaluateWithError(trust, &cfError) {
+        if pinnedSHA256 == nil && SecTrustEvaluateWithError(trust, &cfError) {
             completionHandler(.useCredential, URLCredential(trust: trust))
             return
         }
@@ -113,7 +116,7 @@ private final class RelayPinningSessionDelegate: NSObject, URLSessionDelegate {
                 completionHandler(.useCredential, URLCredential(trust: trust))
                 return
             }
-            capturedUntrustedCert = (challenge.protectionSpace.host, sha256)
+            if pinnedSHA256 == nil { capturedUntrustedCert = (challenge.protectionSpace.host, sha256) }
         }
 
         completionHandler(.cancelAuthenticationChallenge, nil)
@@ -122,37 +125,6 @@ private final class RelayPinningSessionDelegate: NSObject, URLSessionDelegate {
 
 /// 个人加密中继同步 & 跨端配对客户端（对齐 relay/server.py & src-tauri/src/sync.rs）
 final class RelaySyncService {
-    func checkHealth(endpoint: String, pinnedCertSHA256: String? = nil) async -> RelayHealthResult {
-        let trimmed = endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(trimmed)/health") else {
-            return .failed("中继地址格式无效")
-        }
-        var req = URLRequest(url: url, timeoutInterval: 6.0)
-        req.httpMethod = "GET"
-
-        let delegate = RelayPinningSessionDelegate(pinnedSHA256: pinnedCertSHA256)
-        let config = URLSessionConfiguration.ephemeral
-        config.waitsForConnectivity = false
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-
-        do {
-            let (_, resp) = try await session.data(for: req)
-            if let http = resp as? HTTPURLResponse {
-                if (200...299).contains(http.statusCode) {
-                    return .connected
-                }
-                return .failed("中继返回 HTTP \(http.statusCode)")
-            }
-            return .failed("未收到有效的 HTTP 响应")
-        } catch {
-            if let cert = delegate.capturedUntrustedCert {
-                return .untrustedCertificate(host: cert.host, sha256: cert.sha256)
-            }
-            return .failed(Self.describeNetworkError(error, url: url))
-        }
-    }
-
     // MARK: - Pairing Handshake (/v1/pairings & /v1/pairings/{id}/claim)
 
     func startPairing(
@@ -160,8 +132,9 @@ final class RelaySyncService {
         label: String,
         expectedApproverFP: String,
         pinnedCertSHA256: String?
-    ) async throws -> ActivePairingState {
-        let deviceId = UUID().uuidString.lowercased()
+    ) async throws -> (ActivePairingState, SyncDevice) {
+        let id = UUID()
+        let deviceId = id.uuidString.lowercased()
         let signKey = Curve25519.Signing.PrivateKey()
         let boxKey = Curve25519.KeyAgreement.PrivateKey()
         let startOp = UUID().uuidString.lowercased()
@@ -181,7 +154,7 @@ final class RelaySyncService {
             "proof": proofSig
         ]
 
-        let (status, json) = try await performJSONRequest(
+        let raw = try await request(
             endpoint: relayURL,
             path: "/pairings",
             method: "POST",
@@ -189,21 +162,18 @@ final class RelaySyncService {
             pinnedCertSHA256: pinnedCertSHA256
         )
 
-        guard (200...299).contains(status) else {
-            let code = json["error"] as? String ?? "RELAY_ERROR"
-            throw RelayAPIError.serverError(status: status, code: code)
-        }
-        guard let returnedId = json["id"] as? String, returnedId == deviceId,
+        guard let json = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let returnedId = json["id"] as? String, returnedId == deviceId,
               let epoch = json["epoch"] as? String,
               let vaultId = json["vault"] as? String,
               let expiresAt = json["expires_at"] as? Int64 else {
             throw RelayAPIError.invalidResponse("中继配对响应缺少必要字段")
         }
 
-        return ActivePairingState(
+        let pairing = ActivePairingState(
             deviceId: deviceId,
-            signPrivateKeyBase64: signKey.rawRepresentation.base64EncodedString(),
-            boxPrivateKeyBase64: boxKey.rawRepresentation.base64EncodedString(),
+            signingKey: signKey.rawRepresentation,
+            boxKey: boxKey.rawRepresentation,
             startOp: startOp,
             claimOp: claimOp,
             relayURL: relayURL,
@@ -213,35 +183,28 @@ final class RelaySyncService {
             expectedApproverFP: expectedApproverFP,
             peerName: ""
         )
+        let fingerprint = Self.computeDeviceFingerprint(signPublicKey: signKey.publicKey.rawRepresentation,
+                                                        boxPublicKey: boxKey.publicKey.rawRepresentation)
+        let device = SyncDevice(id: id, name: label, role: "本机", fingerprint: fingerprint,
+                                lastSeenLabel: "等待批准", isCurrentDevice: true)
+        return (pairing, device)
     }
 
     func claimPairing(state: ActivePairingState, pinnedCertSHA256: String?) async throws -> PairingClaimResult {
-        guard let signRaw = Data(base64Encoded: state.signPrivateKeyBase64),
-              let boxRaw = Data(base64Encoded: state.boxPrivateKeyBase64) else {
-            throw RelayAPIError.pairingDeliveryInvalid("本地配对密钥损坏")
-        }
-        let signKey = try Curve25519.Signing.PrivateKey(rawRepresentation: signRaw)
-        let boxKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: boxRaw)
+        let signKey = try Curve25519.Signing.PrivateKey(rawRepresentation: state.signingKey)
+        let boxKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: state.boxKey)
 
         let claimMsg = "protoorigin-pair-v1\nclaim\n\(state.deviceId)\n\(state.claimOp)"
         let claimSig = Self.encodeBase64URLNoPad(try signKey.signature(for: Data(claimMsg.utf8)))
 
-        let (status, json) = try await performJSONRequest(
-            endpoint: state.relayURL,
-            path: "/pairings/\(state.deviceId)/claim",
-            method: "POST",
-            body: ["op": state.claimOp, "proof": claimSig],
-            pinnedCertSHA256: pinnedCertSHA256
-        )
-
-        if !(200...299).contains(status) {
-            let code = json["error"] as? String ?? "RELAY_ERROR"
-            if code == "PAIRING_EXPIRED" { return .expired }
-            if code == "PAIRING_CANCELLED" { return .cancelled }
-            throw RelayAPIError.serverError(status: status, code: code)
-        }
-
-        let pStatus = json["status"] as? String ?? ""
+        let raw: Data
+        do {
+            raw = try await request(endpoint: state.relayURL, path: "/pairings/\(state.deviceId)/claim",
+                                    method: "POST", body: ["op": state.claimOp, "proof": claimSig], pinnedCertSHA256: pinnedCertSHA256)
+        } catch RelayAPIError.serverError(_, "PAIRING_EXPIRED") { return .expired }
+          catch RelayAPIError.serverError(_, "PAIRING_CANCELLED") { return .cancelled }
+        guard let json = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let pStatus = json["status"] as? String else { throw RelayAPIError.invalidResponse("配对响应无效") }
         if pStatus == "pending" { return .pending }
         if pStatus == "rejected" { return .rejected }
         guard pStatus == "approved" else {
@@ -289,178 +252,95 @@ final class RelaySyncService {
 
         // 用本机 X25519 私钥解封 crypto_box 密文，获取 Bearer Token 与共享 32 字节 Vault Key
         let plainDelivery = try ProtoOriginCrypto.unsealCryptoBox(sealed: sealedData, recipientPrivateKey: boxKey)
-        guard let delivery = try? JSONSerialization.jsonObject(with: plainDelivery) as? [String: Any],
-              let dDeviceId = delivery["device_id"] as? String, dDeviceId == state.deviceId,
-              let token = delivery["token"] as? String,
-              let material = delivery["material"] as? [String: Any],
-              let mVaultId = material["id"] as? String, mVaultId == state.vaultId,
-              let vaultKeyB64 = material["key"] as? String,
-              let vaultKeyRaw = Data(base64Encoded: vaultKeyB64), vaultKeyRaw.count == 32 else {
-            throw RelayAPIError.pairingDeliveryInvalid("无法解密或校验共享密钥材料")
+        struct Delivery: Decodable {
+            struct Material: Decodable {
+                let id: String
+                let key: Data
+                let recovery_wrap: VaultBackup.RecoveryWrap?
+            }
+            let device_id: String
+            let token: String
+            let material: Material
         }
-
+        let delivery = try JSONDecoder().decode(Delivery.self, from: plainDelivery)
+        guard delivery.device_id == state.deviceId, delivery.material.id == state.vaultId,
+              delivery.material.key.count == 32, Self.decodeBase64URLNoPad(delivery.token)?.count == 32 else {
+            throw RelayAPIError.pairingDeliveryInvalid("无法校验共享密钥材料")
+        }
         let session = SyncSession(
-            deviceId: state.deviceId,
-            signPrivateKeyBase64: state.signPrivateKeyBase64,
-            boxPrivateKeyBase64: state.boxPrivateKeyBase64,
-            token: token,
-            vaultId: state.vaultId,
-            vaultKeyBase64: vaultKeyB64,
-            epoch: state.epoch,
-            cursor: ""
+            deviceId: state.deviceId, signingKey: state.signingKey, boxKey: state.boxKey,
+            token: delivery.token, vaultId: state.vaultId, vaultKey: delivery.material.key, epoch: state.epoch,
+            cursor: "", approverFingerprint: actualFP, peerName: state.peerName.isEmpty ? nil : state.peerName,
+            recoveryWrap: delivery.material.recovery_wrap
         )
-        return .approved(session, approverFingerprint: actualFP)
+        return .approved(session)
     }
 
-    // MARK: - Record Sync (/v1/changes & /v1/devices)
+    func cancelPairing(_ pairing: ActivePairingState, pin: String?) async throws {
+        let sign = try Curve25519.Signing.PrivateKey(rawRepresentation: pairing.signingKey)
+        let op = UUID().uuidString.lowercased()
+        let proof = try sign.signature(for: Data("protoorigin-pair-v1\ncancel\n\(pairing.deviceId)\n\(op)".utf8))
+        _ = try await request(endpoint: pairing.relayURL, path: "/pairings/\(pairing.deviceId)", method: "DELETE",
+                              body: ["op": op, "proof": Self.encodeBase64URLNoPad(proof)], pinnedCertSHA256: pin)
+    }
 
-    func fetchChanges(
-        endpoint: String,
-        session: SyncSession,
-        pinnedCertSHA256: String?
-    ) async throws -> (changes: [RelayRemoteRecord], nextCursor: String) {
+    func fetchChanges(endpoint: String, session: SyncSession, pin: String?) async throws -> ([RelayRemoteRecord], String) {
+        struct Page: Decodable {
+            let changes: [RelayRemoteRecord]
+            let cursor: String
+            let more: Bool
+            let high_water: Int
+        }
         var cursor = session.cursor
-        var allChanges: [RelayRemoteRecord] = []
-
+        var changes: [RelayRemoteRecord] = []
+        var high: Int?
+        var canRestart = !cursor.isEmpty
         while true {
-            let path: String
-            if cursor.isEmpty {
-                path = "/changes"
-            } else {
-                let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cursor
-                path = "/changes?cursor=\(encoded)"
+            var query = URLComponents()
+            var params: [URLQueryItem] = []
+            if !cursor.isEmpty { params.append(URLQueryItem(name: "cursor", value: cursor)) }
+            if let high { params.append(URLQueryItem(name: "until", value: String(high))) }
+            query.queryItems = params.isEmpty ? nil : params
+            let data: Data
+            do {
+                data = try await request(endpoint: endpoint, path: "/changes" + (query.string ?? ""),
+                                         session: session, pinnedCertSHA256: pin)
+            } catch RelayAPIError.serverError(_, "CURSOR_INVALID") where canRestart {
+                cursor = ""
+                high = nil
+                changes.removeAll()
+                canRestart = false
+                continue
             }
-
-            let (status, rawData) = try await performRawRequest(
-                endpoint: endpoint,
-                path: path,
-                method: "GET",
-                bearerToken: session.token,
-                deviceId: session.deviceId,
-                body: nil,
-                pinnedCertSHA256: pinnedCertSHA256
-            )
-
-            if !(200...299).contains(status) {
-                let errObj = (try? JSONSerialization.jsonObject(with: rawData) as? [String: Any]) ?? [:]
-                let code = errObj["error"] as? String ?? "RELAY_ERROR"
-                throw RelayAPIError.serverError(status: status, code: code)
+            let page = try JSONDecoder().decode(Page.self, from: data)
+            guard page.cursor.hasPrefix("\(session.epoch):"), !page.more || page.cursor != cursor else {
+                throw VaultError("中继游标异常或代次已变更，请断开并重新配对")
             }
-
-            struct ChangesPage: Decodable {
-                let changes: [RelayRemoteRecord]
-                let cursor: String
-                let more: Bool
-            }
-            let page = try JSONDecoder().decode(ChangesPage.self, from: rawData)
-            allChanges.append(contentsOf: page.changes)
+            changes += page.changes
+            if !page.more { return (changes, page.cursor) }
             cursor = page.cursor
-            if !page.more {
-                break
-            }
+            high = page.high_water
         }
-
-        return (allChanges, cursor)
     }
 
-    func pushChange(
-        endpoint: String,
-        session: SyncSession,
-        recordId: String,
-        baseVersion: Int,
-        encryptedBody: String,
-        pinnedCertSHA256: String?
-    ) async throws -> Int {
-        let body: [String: Any] = [
-            "op": UUID().uuidString.lowercased(),
-            "vault": session.vaultId,
-            "epoch": session.epoch,
-            "id": recordId,
-            "base": baseVersion,
-            "body": encryptedBody
-        ]
-        let (status, json) = try await performJSONRequest(
-            endpoint: endpoint,
-            path: "/changes",
-            method: "POST",
-            bearerToken: session.token,
-            deviceId: session.deviceId,
-            body: body,
-            pinnedCertSHA256: pinnedCertSHA256
-        )
-        if status == 409, (json["error"] as? String) == "STALE_BASE" {
-            throw RelayAPIError.serverError(status: 409, code: "STALE_BASE")
-        }
-        guard (200...299).contains(status) else {
-            throw RelayAPIError.serverError(status: status, code: json["error"] as? String ?? "RELAY_ERROR")
-        }
-        return json["version"] as? Int ?? (baseVersion + 1)
+    func pushChange(_ change: PendingChange, endpoint: String, session: SyncSession, pin: String?) async throws -> Int {
+        let data = try await request(endpoint: endpoint, path: "/changes", method: "POST", session: session,
+            body: ["op": change.op, "vault": session.vaultId, "epoch": session.epoch, "id": change.id,
+                   "base": change.base, "body": change.body], pinnedCertSHA256: pin)
+        struct Receipt: Decodable { let version: Int }
+        let result = try JSONDecoder().decode(Receipt.self, from: data)
+        guard result.version == change.base + 1 else { throw VaultError("中继确认版本无效") }
+        return result.version
     }
 
-    func fetchDevices(
-        endpoint: String,
-        session: SyncSession,
-        pinnedCertSHA256: String?
-    ) async throws -> [RelayDeviceInfo] {
-        let (status, rawData) = try await performRawRequest(
-            endpoint: endpoint,
-            path: "/devices",
-            method: "GET",
-            bearerToken: session.token,
-            deviceId: session.deviceId,
-            body: nil,
-            pinnedCertSHA256: pinnedCertSHA256
-        )
-        guard (200...299).contains(status) else {
-            let errObj = (try? JSONSerialization.jsonObject(with: rawData) as? [String: Any]) ?? [:]
-            throw RelayAPIError.serverError(status: status, code: errObj["error"] as? String ?? "RELAY_ERROR")
-        }
-        return try JSONDecoder().decode([RelayDeviceInfo].self, from: rawData)
-    }
-
-    // MARK: - HTTP Transport (with TOFU Certificate Pinning)
-
-    private func performJSONRequest(
-        endpoint: String,
-        path: String,
-        method: String,
-        bearerToken: String? = nil,
-        deviceId: String? = nil,
-        body: [String: Any]? = nil,
-        pinnedCertSHA256: String?
-    ) async throws -> (Int, [String: Any]) {
-        let (status, data) = try await performRawRequest(
-            endpoint: endpoint,
-            path: path,
-            method: method,
-            bearerToken: bearerToken,
-            deviceId: deviceId,
-            body: body,
-            pinnedCertSHA256: pinnedCertSHA256
-        )
-        let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        return (status, json)
-    }
-
-    private func performRawRequest(
-        endpoint: String,
-        path: String,
-        method: String,
-        bearerToken: String?,
-        deviceId: String?,
-        body: [String: Any]?,
-        pinnedCertSHA256: String?
-    ) async throws -> (Int, Data) {
-        let trimmed = endpoint.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: "\(trimmed)/v1\(path)") else {
-            throw RelayAPIError.invalidResponse("中继地址无效")
-        }
-
+    func request(endpoint: String, path: String, method: String = "GET", session identity: SyncSession? = nil,
+                 body: [String: Any]? = nil, pinnedCertSHA256: String?) async throws -> Data {
+        guard let url = URL(string: "\(endpoint)/v1\(path)") else { throw PairingInviteError.invalidRelayURL }
         var req = URLRequest(url: url, timeoutInterval: 8.0)
         req.httpMethod = method
-        if let bearerToken, let deviceId {
-            req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-            req.setValue(deviceId, forHTTPHeaderField: "X-Device-ID")
+        if let identity {
+            req.setValue("Bearer \(identity.token)", forHTTPHeaderField: "Authorization")
+            req.setValue(identity.deviceId, forHTTPHeaderField: "X-Device-ID")
         }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -478,7 +358,11 @@ final class RelaySyncService {
             guard let http = resp as? HTTPURLResponse else {
                 throw RelayAPIError.invalidResponse("未收到有效 HTTP 响应")
             }
-            return (http.statusCode, data)
+            if (200...299).contains(http.statusCode) { return data }
+            struct Failure: Decodable { let error: String; let remote: RelayRemoteRecord? }
+            let failure = try JSONDecoder().decode(Failure.self, from: data)
+            if failure.error == "STALE_BASE", let remote = failure.remote { throw RelayAPIError.stale(remote) }
+            throw RelayAPIError.serverError(status: http.statusCode, code: failure.error)
         } catch let apiErr as RelayAPIError {
             throw apiErr
         } catch {
@@ -609,20 +493,16 @@ final class RelaySyncService {
         return "\(clean.prefix(4)) · \(clean.dropFirst(4).prefix(4)) · … · \(clean.suffix(4))"
     }
 
-    private static func normalizeRelayURL(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host, !host.isEmpty else {
-            return nil
-        }
-        if scheme == "https" {
-            return trimmed
-        }
-        if scheme == "http", host == "localhost" || host == "127.0.0.1" || host.hasPrefix("192.168.") || host.hasPrefix("10.") {
-            return trimmed
-        }
-        return nil
+    static func normalizeRelayURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var url = URLComponents(string: trimmed), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil else { return nil }
+        url.scheme = "https"
+        url.host = host.lowercased()
+        if url.port == 443 { url.port = nil }
+        while url.path.hasSuffix("/") { url.path.removeLast() }
+        return url.string
     }
 
     /// 按中继协议（URL_SAFE_NO_PAD）编码二进制字段，不输出 `+`、`/` 与 `=`
@@ -669,18 +549,5 @@ final class RelaySyncService {
             s += String(repeating: "=", count: 4 - rem)
         }
         return Data(base64Encoded: s)
-    }
-
-    func sealEphemeralPushPayload(entryTitle: String, secretValue: String) throws -> Data {
-        let payload: [String: String] = [
-            "title": entryTitle,
-            "value": secretValue,
-            "ttlSeconds": "30",
-            "issuedAt": ISO8601DateFormatter().string(from: Date())
-        ]
-        let raw = try JSONEncoder().encode(payload)
-        let ephemeralKey = SymmetricKey(size: .bits256)
-        let box = try ChaChaPoly.seal(raw, using: ephemeralKey)
-        return box.combined
     }
 }

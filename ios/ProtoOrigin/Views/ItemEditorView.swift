@@ -1,186 +1,124 @@
 import SwiftUI
 
-/// 动态 16 类模板表单编辑器（支持新增与编辑）
 struct ItemEditorView: View {
     @Bindable var viewModel: VaultViewModel
     let template: TemplateDefinition
     let existingEntry: VaultEntry?
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @State private var item: VaultEntry
+    @State private var revealed: Set<String> = []
+    @State private var errorMessage: String?
 
-    @State private var title: String = ""
-    @State private var folder: String = "开发工作"
-    @State private var fieldValues: [String: String] = [:]
-    @State private var notes: String = ""
-    @State private var revealedKeys: Set<String> = []
+    init(viewModel: VaultViewModel, template: TemplateDefinition, existingEntry: VaultEntry?) {
+        self.viewModel = viewModel
+        self.template = template
+        self.existingEntry = existingEntry
+        var draft = existingEntry ?? .draft(template)
+        if viewModel.payload.visibleCategoryID(draft.category) == VaultCategory.unassigned { draft.category = nil }
+        if existingEntry == nil, let filter = viewModel.selectedFolderFilter, filter != VaultCategory.unassigned {
+            draft.category = filter
+        }
+        if draft.fields.isEmpty {
+            draft.fields.append(VaultField(id: UUID().uuidString.lowercased(), label: "", mode: "secret", value: ""))
+        } else if existingEntry != nil, template.tag != nil {
+            let present = Set(draft.fields.compactMap { $0.role?.field.key })
+            draft.fields += VaultEntry.draft(template).fields.filter { !present.contains($0.role?.field.key ?? "") }
+        }
+        _item = State(initialValue: draft)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 模板描述头
-                    HStack(spacing: 10) {
-                        EndfieldIcon(templateIcon: template.icon, size: 22, color: palette.marker)
-                            .padding(10)
-                            .background(palette.soft)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(template.localizedLabel(viewModel.language))
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(palette.ink)
-                            Text(template.localizedDescription(viewModel.language))
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.muted)
+                VStack(alignment: .leading, spacing: 16) {
+                    Label(template.localizedLabel(viewModel.language), systemImage: "key")
+                        .font(.headline).foregroundStyle(palette.marker)
+                    Text(template.localizedDescription(viewModel.language)).font(.caption).foregroundStyle(palette.muted)
+                    TextField("条目名称 · \(template.localizedExample(viewModel.language))", text: $item.name)
+                        .padding(12).background(palette.soft, in: RoundedRectangle(cornerRadius: 10))
+                    Picker("所属分类", selection: $item.category) {
+                        ForEach(viewModel.payload.visibleCategories) { category in
+                            Text(category.name).tag(category.id == VaultCategory.unassigned ? nil : Optional(category.id))
                         }
                     }
+                    .pickerStyle(.menu)
+                    .tint(palette.marker)
 
-                    // 名称 & 分类
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("条目名称 *")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.muted)
-                        TextField("例如：\(template.localizedExample(viewModel.language))", text: $title)
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.ink)
-                            .padding(12)
-                            .background(palette.soft)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.accent.opacity(0.65), lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-
-                    HStack {
-                        Text("所属分类")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.muted)
-                        Spacer()
-                        Picker("分类", selection: $folder) {
-                            ForEach(viewModel.payload.folders, id: \.self) { f in
-                                Text(f).tag(f)
-                            }
-                        }
-                        .tint(palette.marker)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(palette.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                    // 模板动态字段
-                    ForEach(template.fields) { field in
-                        let binding = Binding<String>(
-                            get: { fieldValues[field.key] ?? "" },
-                            set: { fieldValues[field.key] = $0 }
-                        )
-                        let revealed = !field.isSecret || revealedKeys.contains(field.key)
-
+                    ForEach($item.fields) { $field in
+                        let definition = field.role?.field ?? template.fields.first { $0.key == field.id }
+                        let secret = field.isSecret
+                        let value = Binding<String>(get: { field.value ?? "" }, set: { field.value = $0 })
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text(field.localizedLabel(viewModel.language))
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(palette.muted)
+                                if let definition {
+                                    Text(definition.localizedLabel(viewModel.language))
+                                } else {
+                                    TextField("字段名称", text: $field.label)
+                                    Toggle("保密", isOn: Binding(get: { secret }, set: { field.mode = $0 ? "secret" : "text" }))
+                                        .fixedSize()
+                                    Button(role: .destructive) { item.fields.removeAll { $0.id == field.id } } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                }
                                 Spacer()
-                                if field.isSecret {
+                                if secret {
                                     Button {
-                                        if revealedKeys.contains(field.key) {
-                                            revealedKeys.remove(field.key)
-                                        } else {
-                                            revealedKeys.insert(field.key)
-                                        }
+                                        if !revealed.insert(field.id).inserted { revealed.remove(field.id) }
                                     } label: {
-                                        EndfieldIcon(revealed ? .eyeOff : .eye, size: 15, color: palette.muted)
+                                        EndfieldIcon(revealed.contains(field.id) ? .eyeOff : .eye, size: 16, color: palette.muted)
                                     }
                                 }
                             }
-
+                            .font(.subheadline).foregroundStyle(palette.muted)
+                            let hint = definition?.localizedPlaceholder(viewModel.language) ?? "字段内容"
                             Group {
-                                if field.isMultiline {
-                                    TextEditor(text: binding)
-                                        .frame(minHeight: 84)
-                                        .scrollContentBackground(.hidden)
-                                } else if !revealed {
-                                    SecureField(field.localizedPlaceholder(viewModel.language), text: binding)
+                                if secret && !revealed.contains(field.id) {
+                                    SecureField(hint, text: value)
+                                } else if definition?.isMultiline == true || field.mode == "multiline" {
+                                    TextEditor(text: value).frame(minHeight: 90).scrollContentBackground(.hidden)
                                 } else {
-                                    TextField(field.localizedPlaceholder(viewModel.language), text: binding)
+                                    TextField(hint, text: value)
                                 }
                             }
-                            .font(field.isMonospace ? EndfieldTypography.mono(size: 13) : .system(size: 14))
-                            .foregroundStyle(palette.ink)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .padding(11)
-                            .background(palette.soft)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .font(definition?.isMonospace == true ? EndfieldTypography.mono(size: 13) : .body)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .padding(11).background(palette.soft, in: RoundedRectangle(cornerRadius: 10))
                         }
                     }
-
-                    // 附加备注
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("附加信息 / 备注")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.muted)
-                        TextField("可选备注", text: $notes, axis: .vertical)
-                            .font(.system(size: 13))
-                            .foregroundStyle(palette.ink)
-                            .lineLimit(2...4)
-                            .padding(11)
-                            .background(palette.soft)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    if item.kind == "custom" {
+                        Button("添加自定义字段", systemImage: "plus") {
+                            item.fields.append(VaultField(id: UUID().uuidString.lowercased(), label: "", mode: "secret", value: ""))
+                        }
+                        .foregroundStyle(palette.marker)
                     }
+                    TextField("附加信息 / 备注", text: Binding(get: { item.notes ?? "" }, set: { item.notes = $0 }), axis: .vertical)
+                        .lineLimit(2...6).padding(12).background(palette.soft, in: RoundedRectangle(cornerRadius: 10))
                 }
+                .foregroundStyle(palette.ink)
                 .padding(16)
             }
             .background(palette.bg.ignoresSafeArea())
             .navigationTitle(existingEntry == nil ? "新建条目" : "编辑条目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.text(.cancel, lang: viewModel.language)) { dismiss() }
-                        .foregroundStyle(palette.muted)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(L10n.text(.save, lang: viewModel.language)) {
-                        saveItem()
+                        do {
+                            try viewModel.upsertEntry(item, replacing: existingEntry)
+                            dismiss()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
                     }
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(palette.marker)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .onAppear {
-                if let existingEntry {
-                    title = existingEntry.title
-                    folder = existingEntry.folder
-                    fieldValues = existingEntry.fields
-                    notes = existingEntry.notes
-                } else {
-                    folder = viewModel.payload.folders.first ?? "开发工作"
-                }
-            }
+            .alert("无法保存", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button("确定") {}
+            } message: { Text(errorMessage ?? "") }
         }
-    }
-
-    private func saveItem() {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTitle.isEmpty else { return }
-
-        let totpCandidate = template.id == "totp" ? fieldValues["seed"] : fieldValues["totp"]
-        let entry = VaultEntry(
-            id: existingEntry?.id ?? UUID(),
-            templateId: template.id,
-            title: trimmedTitle,
-            folder: folder,
-            fields: fieldValues,
-            notes: notes,
-            totpSecret: (totpCandidate?.isEmpty == false) ? totpCandidate : existingEntry?.totpSecret,
-            mcpClientLabel: existingEntry?.mcpClientLabel,
-            mcpRemainingMinutes: existingEntry?.mcpRemainingMinutes,
-            updatedAt: Date(),
-            deletedAt: nil
-        )
-        viewModel.upsertEntry(entry)
-        dismiss()
     }
 }

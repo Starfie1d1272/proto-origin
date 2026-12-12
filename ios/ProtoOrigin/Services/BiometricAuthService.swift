@@ -3,84 +3,54 @@ import Foundation
 import LocalAuthentication
 import Security
 
-enum BiometricError: LocalizedError {
-    case unavailable
-    case failed(String)
+/// 每个本机库独立托管包装密钥，系统录入的生物信息变化后原项无法读取。
+struct BiometricAuthService {
+    let vaultID: String
 
-    var errorDescription: String? {
-        switch self {
-        case .unavailable: return "当前设备不支持或未启用 Face ID"
-        case .failed(let msg): return msg
-        }
+    private var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.protoorigin.ios.biometry",
+            kSecAttrAccount as String: vaultID
+        ]
     }
-}
 
-/// 生物识别与 Keychain 包装服务（严格绑定 ThisDeviceOnly，避免随 iCloud 备份迁移）
-final class BiometricAuthService {
-    private let keychainAccount = "com.protoorigin.ios.vault.wrapping-key"
-
-    func canEvaluateBiometrics() -> Bool {
+    func evaluateFaceID(reason: String) async throws -> LAContext {
         let context = LAContext()
-        var err: NSError?
-        return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
+        context.localizedFallbackTitle = ""
+        guard try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+        else { throw VaultError("生物识别未通过") }
+        return context
     }
 
-    func evaluateFaceID(reason: String) async throws {
-        let context = LAContext()
-        context.localizedCancelTitle = "使用主密码"
-        var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
-            throw BiometricError.unavailable
-        }
-
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, error in
-                if success {
-                    cont.resume(returning: ())
-                } else {
-                    cont.resume(throwing: BiometricError.failed(error?.localizedDescription ?? "Face ID 未通过"))
-                }
-            }
+    func remove() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw VaultError("无法移除本机生物认证凭据（\(status)）")
         }
     }
 
-    /// 保存本地随机会话包装密钥至 Keychain（仅当前设备可用）
-    func saveWrappingKey(_ keyData: Data) {
-        let deleteQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainAccount
-        ]
-        SecItemDelete(deleteQuery as CFDictionary)
-
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainAccount,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: keyData
-        ]
-        SecItemAdd(addQuery as CFDictionary, nil)
-    }
-
-    func loadWrappingKey() -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
-    }
-
-    func ensureWrappingKey() -> SymmetricKey {
-        if let existing = loadWrappingKey(), existing.count == 32 {
-            return SymmetricKey(data: existing)
-        }
+    func enroll() throws -> SymmetricKey {
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                                          .biometryCurrentSet, nil) else { throw VaultError("无法启用生物识别") }
         let key = SymmetricKey(size: .bits256)
-        let data = key.withUnsafeBytes { Data($0) }
-        saveWrappingKey(data)
+        var item = query
+        item[kSecAttrAccessControl as String] = access
+        item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+        try remove()
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw VaultError("无法保存生物识别凭据（\(status)）") }
         return key
+    }
+
+    func unlock(using context: LAContext) throws -> SymmetricKey {
+        var item = query
+        item[kSecUseAuthenticationContext as String] = context
+        item[kSecReturnData as String] = true
+        var result: AnyObject?
+        guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess, let data = result as? Data else {
+            throw VaultError("生物识别凭据已失效，请使用主密码解锁并重新启用")
+        }
+        return SymmetricKey(data: data)
     }
 }

@@ -2,176 +2,113 @@ import CryptoKit
 import Foundation
 
 enum VaultStoreError: LocalizedError {
-    case vaultNotInitialized
     case invalidPasswordOrCorrupted
     case invalidRecoveryFile
 
     var errorDescription: String? {
         switch self {
-        case .vaultNotInitialized: return "保险库尚未初始化"
-        case .invalidPasswordOrCorrupted: return "主密码错误或保险库密文已损坏"
-        case .invalidRecoveryFile: return "无效的 .pokey 恢复凭据文件"
+        case .invalidPasswordOrCorrupted: return "密码错误或密文完整性校验失败"
+        case .invalidRecoveryFile: return "恢复凭据无效或与备份不匹配"
         }
     }
 }
 
-/// 密文容器（ChaCha20-Poly1305 AEAD + 主密码/生物包装密钥双通道解封）
+struct VaultKeys {
+    let key: SymmetricKey
+    let salt: Data
+    var wrapped: Data?
+
+    static func fresh(password: String) throws -> VaultKeys {
+        guard password.count >= 4 else { throw VaultError("主密码至少需要 4 个字符") }
+        let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+        return try VaultKeys(key: ProtoOriginCrypto.deriveKey(password: password, salt: salt), salt: salt)
+    }
+
+    mutating func wrap(using wrappingKey: SymmetricKey) throws {
+        wrapped = try ChaChaPoly.seal(key.withUnsafeBytes { Data($0) }, using: wrappingKey).combined
+    }
+}
+
 struct EncryptedVaultEnvelope: Codable {
-    var version: Int
-    var saltBase64: String
-    var sealedPayloadBase64: String
-    var bioWrappedVaultKeyBase64: String?
-    var updatedAt: Date
-}
+    let version: Int
+    let saltBase64: Data
+    let sealedPayloadBase64: Data
+    let bioWrappedVaultKeyBase64: Data?
 
-/// 本地加密保险库持久化引擎（禁止 iCloud 自动备份）
-final class CryptoVaultStore {
-    let storageDirectory: URL
-    private let vaultFileName = "primary-vault.poenc"
+    static func read(_ data: Data) throws -> Self {
+        let envelope = try JSONDecoder().decode(Self.self, from: data)
+        guard [1, 2].contains(envelope.version) else { throw VaultError("不支持的本地保险库版本") }
+        return envelope
+    }
 
-    init(storageDirectory: URL? = nil) {
-        if let storageDirectory {
-            self.storageDirectory = storageDirectory
-        } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            self.storageDirectory = appSupport.appendingPathComponent("ProtoOrigin", isDirectory: true)
+    func open(password: String) throws -> (VaultPayload, VaultKeys) {
+        if version == 1 {
+            // 旧库只在主密码验证成功后迁移。原版本手动输入密码时会去掉首尾空白。
+            let original = password.trimmingCharacters(in: .whitespacesAndNewlines)
+            var digest = Data(SHA256.hash(data: saltBase64 + Data(original.utf8)))
+            for _ in 0..<2048 { digest = Data(SHA256.hash(data: digest + saltBase64)) }
+            let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: digest), salt: saltBase64,
+                                            info: Data("protoorigin-ios-vault-v1".utf8), outputByteCount: 32)
+            let payload = try decrypt(key: key)
+            return (payload, try .fresh(password: original))
         }
-        prepareStorageDirectory()
+        let key = try ProtoOriginCrypto.deriveKey(password: password, salt: saltBase64)
+        return (try decrypt(key: key), VaultKeys(key: key, salt: saltBase64, wrapped: bioWrappedVaultKeyBase64))
     }
 
-    var vaultFileURL: URL {
-        storageDirectory.appendingPathComponent(vaultFileName)
+    func open(wrappingKey: SymmetricKey) throws -> (VaultPayload, VaultKeys) {
+        guard version == 2, let wrapped = bioWrappedVaultKeyBase64 else { throw VaultError("请使用主密码解锁") }
+        let key = try SymmetricKey(data: ChaChaPoly.open(ChaChaPoly.SealedBox(combined: wrapped), using: wrappingKey))
+        return (try decrypt(key: key), VaultKeys(key: key, salt: saltBase64, wrapped: wrapped))
     }
 
-    var hasExistingVault: Bool {
-        FileManager.default.fileExists(atPath: vaultFileURL.path)
-    }
-
-    private func prepareStorageDirectory() {
-        var dir = storageDirectory
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? dir.setResourceValues(values)
-    }
-
-    /// 派生 256-bit 密钥（迭代拉伸 SHA256 + HKDF，单次入口派生）
-    static func deriveKey(masterPassword: String, salt: Data) -> SymmetricKey {
-        let pwdData = Data(masterPassword.utf8)
-        var digest = Data(SHA256.hash(data: salt + pwdData))
-        for _ in 0..<2048 {
-            digest = Data(SHA256.hash(data: digest + salt))
-        }
-        return HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: digest),
-            salt: salt,
-            info: Data("protoorigin-ios-vault-v1".utf8),
-            outputByteCount: 32
-        )
-    }
-
-    func save(payload: VaultPayload, masterPassword: String, wrappingKey: SymmetricKey?) throws {
-        let salt: Data
-        if let existing = try? loadEnvelope(),
-           let oldSalt = Data(base64Encoded: existing.saltBase64), oldSalt.count == 16 {
-            salt = oldSalt
-        } else {
-            salt = randomBytes(count: 16)
-        }
-
-        let vaultKey = Self.deriveKey(masterPassword: masterPassword, salt: salt)
-        try save(payload: payload, vaultKey: vaultKey, salt: salt, wrappingKey: wrappingKey)
-    }
-
-    func save(payload: VaultPayload, vaultKey: SymmetricKey, salt: Data, wrappingKey: SymmetricKey?) throws {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let plaintext = try encoder.encode(payload)
-
-        let sealedBox = try ChaChaPoly.seal(plaintext, using: vaultKey)
-        let bioWrapped: String?
-        if let wrappingKey {
-            let vaultKeyRaw = vaultKey.withUnsafeBytes { Data($0) }
-            let wrappedBox = try ChaChaPoly.seal(vaultKeyRaw, using: wrappingKey)
-            bioWrapped = wrappedBox.combined.base64EncodedString()
-        } else {
-            bioWrapped = nil
-        }
-
-        let envelope = EncryptedVaultEnvelope(
-            version: 1,
-            saltBase64: salt.base64EncodedString(),
-            sealedPayloadBase64: sealedBox.combined.base64EncodedString(),
-            bioWrappedVaultKeyBase64: bioWrapped,
-            updatedAt: Date()
-        )
-        let data = try encoder.encode(envelope)
-        try data.write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
-    }
-
-    func unlockWithMasterPassword(_ password: String) throws -> (payload: VaultPayload, vaultKey: SymmetricKey, salt: Data) {
-        let envelope = try loadEnvelope()
-        guard let salt = Data(base64Encoded: envelope.saltBase64),
-              let combined = Data(base64Encoded: envelope.sealedPayloadBase64) else {
+    func decrypt(key: SymmetricKey) throws -> VaultPayload {
+        guard let clear = try? ChaChaPoly.open(ChaChaPoly.SealedBox(combined: sealedPayloadBase64), using: key) else {
             throw VaultStoreError.invalidPasswordOrCorrupted
         }
-        let vaultKey = Self.deriveKey(masterPassword: password, salt: salt)
-        let payload = try decryptPayload(combined: combined, vaultKey: vaultKey)
-        return (payload, vaultKey, salt)
-    }
-
-    func unlockWithWrappingKey(_ wrappingKey: SymmetricKey) throws -> (payload: VaultPayload, vaultKey: SymmetricKey, salt: Data) {
-        let envelope = try loadEnvelope()
-        guard let salt = Data(base64Encoded: envelope.saltBase64),
-              let combined = Data(base64Encoded: envelope.sealedPayloadBase64),
-              let wrappedB64 = envelope.bioWrappedVaultKeyBase64,
-              let wrappedData = Data(base64Encoded: wrappedB64) else {
-            throw VaultStoreError.vaultNotInitialized
-        }
-        let wrappedBox = try ChaChaPoly.SealedBox(combined: wrappedData)
-        let vaultKeyRaw = try ChaChaPoly.open(wrappedBox, using: wrappingKey)
-        let vaultKey = SymmetricKey(data: vaultKeyRaw)
-        let payload = try decryptPayload(combined: combined, vaultKey: vaultKey)
-        return (payload, vaultKey, salt)
-    }
-
-    /// 导出 .pokey 恢复凭据文件（与桌面端离线恢复概念对齐）
-    func exportPokeyRecoveryKey(vaultKey: SymmetricKey) -> Data {
-        let keyHex = vaultKey.withUnsafeBytes { bytes in
-            bytes.map { String(format: "%02x", $0) }.joined()
-        }
-        let content = """
-        PROTOORIGIN-RECOVERY-V1
-        vault=primary
-        created=\(ISO8601DateFormatter().string(from: Date()))
-        key=\(keyHex)
-        """
-        return Data(content.utf8)
-    }
-
-    private func loadEnvelope() throws -> EncryptedVaultEnvelope {
-        guard hasExistingVault else { throw VaultStoreError.vaultNotInitialized }
-        let data = try Data(contentsOf: vaultFileURL)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(EncryptedVaultEnvelope.self, from: data)
+        if version == 1 { return try decoder.decode(LegacyVault.self, from: clear).migrate() }
+        return try decoder.decode(VaultPayload.self, from: clear)
+    }
+}
+
+/// 库名只保存在密文中。锁屏用文件标识区分库，旧版 primary-vault 路径保持不变。
+struct CryptoVaultStore {
+    let storageDirectory: URL
+    var id: String
+    var vaultFileURL: URL { storageDirectory.appendingPathComponent(id).appendingPathExtension("poenc") }
+    var hasExistingVault: Bool { FileManager.default.fileExists(atPath: vaultFileURL.path) }
+
+    init(storageDirectory: URL? = nil, id: String = "primary-vault") {
+        self.storageDirectory = storageDirectory ?? URL.applicationSupportDirectory.appending(path: "ProtoOrigin", directoryHint: .isDirectory)
+        self.id = id
     }
 
-    private func decryptPayload(combined: Data, vaultKey: SymmetricKey) throws -> VaultPayload {
-        do {
-            let sealedBox = try ChaChaPoly.SealedBox(combined: combined)
-            let plaintext = try ChaChaPoly.open(sealedBox, using: vaultKey)
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(VaultPayload.self, from: plaintext)
-        } catch {
-            throw VaultStoreError.invalidPasswordOrCorrupted
-        }
+    func vaultIDs() throws -> [String] {
+        guard FileManager.default.fileExists(atPath: storageDirectory.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: storageDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "poenc" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .filter { $0 == "primary-vault" || UUID(uuidString: $0) != nil }
+            .sorted()
     }
 
-    private func randomBytes(count: Int) -> Data {
-        var bytes = [UInt8](repeating: 0, count: count)
-        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
-        return Data(bytes)
+    func load() throws -> EncryptedVaultEnvelope {
+        try .read(Data(contentsOf: vaultFileURL))
+    }
+
+    func save(payload: VaultPayload, keys: VaultKeys) throws {
+        var dir = storageDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let sealed = try ChaChaPoly.seal(encoder.encode(payload), using: keys.key)
+        let envelope = EncryptedVaultEnvelope(version: 2, saltBase64: keys.salt, sealedPayloadBase64: sealed.combined,
+                                              bioWrappedVaultKeyBase64: keys.wrapped)
+        try encoder.encode(envelope).write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
     }
 }

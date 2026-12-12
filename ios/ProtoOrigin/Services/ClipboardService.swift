@@ -11,8 +11,7 @@ final class ClipboardService {
 
     @MainActor
     func copySecret(_ value: String, label: String, clearAfterSeconds: Int) {
-        let ttl = max(5, clearAfterSeconds)
-        let expireAt = Date().addingTimeInterval(TimeInterval(ttl))
+        let expireAt = Date().addingTimeInterval(TimeInterval(clearAfterSeconds))
 
         UIPasteboard.general.setItems(
             [[UIPasteboard.typeAutomatic: value]],
@@ -23,14 +22,14 @@ final class ClipboardService {
         )
 
         copiedLabel = label
-        remainingSeconds = ttl
+        remainingSeconds = clearAfterSeconds
 
         timerTask?.cancel()
         timerTask = Task { @MainActor [weak self] in
             while let self, self.remainingSeconds > 0, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
-                self.remainingSeconds -= 1
+                self.remainingSeconds = max(0, Int(ceil(expireAt.timeIntervalSinceNow)))
                 if self.remainingSeconds <= 0 {
                     self.copiedLabel = nil
                 }

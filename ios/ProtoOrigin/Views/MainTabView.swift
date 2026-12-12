@@ -24,7 +24,7 @@ struct MainTabView: View {
             HStack(spacing: 0) {
                 tabButton(.items, icon: .all, title: .tabItems)
                 tabButton(.categories, icon: .folder, title: .tabCategories)
-                tabButton(.sync, icon: .sync, title: .tabSync, badgeCount: viewModel.payload.pendingApprovals.count)
+                tabButton(.sync, icon: .sync, title: .tabSync, badgeCount: viewModel.pendingApprovals.count)
                 tabButton(.settings, icon: .settings, title: .tabSettings)
             }
             .padding(.top, 9)
@@ -39,7 +39,7 @@ struct MainTabView: View {
             TemplatePickerView(viewModel: viewModel)
                 .environment(\.palette, palette)
         }
-        .sheet(item: $viewModel.editingTemplate) { tpl in
+        .sheet(item: $viewModel.editingTemplate, onDismiss: { viewModel.editingExistingEntry = nil }) { tpl in
             ItemEditorView(viewModel: viewModel, template: tpl, existingEntry: viewModel.editingExistingEntry)
                 .environment(\.palette, palette)
         }

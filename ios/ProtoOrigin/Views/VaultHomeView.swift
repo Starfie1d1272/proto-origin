@@ -81,6 +81,9 @@ struct VaultHomeView: View {
                     // 分类过滤胶囊
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
+                            if let id = viewModel.selectedFolderFilter {
+                                filterChip(title: viewModel.payload.categoryName(id), active: true) { viewModel.selectedFolderFilter = nil }
+                            }
                             filterChip(title: L10n.text(.filterAll, lang: viewModel.language), active: viewModel.selectedGroupFilter == nil && viewModel.selectedFolderFilter == nil) {
                                 viewModel.selectedGroupFilter = nil
                                 viewModel.selectedFolderFilter = nil
@@ -97,22 +100,21 @@ struct VaultHomeView: View {
                                 viewModel.selectedFolderFilter = nil
                                 viewModel.selectedGroupFilter = .personal
                             }
+                            filterChip(title: L10n.text(.groupOther, lang: viewModel.language), active: viewModel.selectedGroupFilter == .records) {
+                                viewModel.selectedFolderFilter = nil
+                                viewModel.selectedGroupFilter = .records
+                            }
                         }
                     }
 
                     // 实时 TOTP + 常用条目列表
+                    let filtered = viewModel.filteredEntries
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        let totpAndDev = viewModel.filteredEntries.filter {
-                            let g = viewModel.template(for: $0.templateId)?.group
-                            return g == .account || g == .developer
-                        }
-                        let others = viewModel.filteredEntries.filter {
-                            let g = viewModel.template(for: $0.templateId)?.group
-                            return g != .account && g != .developer
-                        }
+                        let totpAndDev = filtered.filter { $0.totpSecret != nil }
+                        let others = filtered.filter { $0.totpSecret == nil }
 
                         VStack(alignment: .leading, spacing: 10) {
-                            if viewModel.filteredEntries.isEmpty {
+                            if filtered.isEmpty {
                                 VStack(spacing: 12) {
                                     EndfieldIcon(.all, size: 28, color: palette.faint)
                                     Text(viewModel.activeEntries.isEmpty ? "暂无密钥条目" : "未找到匹配条目")
@@ -159,7 +161,7 @@ struct VaultHomeView: View {
                             }
 
                             if !others.isEmpty {
-                                LocalizedLabel(.infraAndIdentity, lang: viewModel.language, size: 11, weight: .bold)
+                                LocalizedLabel(.allItems, lang: viewModel.language, size: 11, weight: .bold)
                                     .foregroundStyle(palette.faint)
                                     .padding(.top, 4)
                                 ForEach(others) { entry in
@@ -208,11 +210,11 @@ struct VaultHomeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.title)
+                    Text(entry.name)
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
-                    Text("\(tpl?.localizedLabel(viewModel.language) ?? entry.templateId) · \(entry.folder)")
+                    Text("\(tpl?.localizedLabel(viewModel.language) ?? entry.templateId) · \(viewModel.payload.categoryName(entry.category))")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.muted)
                         .lineLimit(1)
@@ -222,7 +224,7 @@ struct VaultHomeView: View {
 
                 if let totp {
                     Button {
-                        viewModel.clipboard.copySecret(totp.code, label: entry.title, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
+                        viewModel.clipboard.copySecret(totp.code, label: entry.name, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
                         viewModel.showToast("已复制动态码 · \(viewModel.payload.clipboardClearSeconds)s 后自动清空")
                     } label: {
                         VStack(alignment: .trailing, spacing: 1) {
@@ -234,10 +236,12 @@ struct VaultHomeView: View {
                                 .foregroundStyle(palette.ok)
                         }
                     }
+                } else if entry.templateId == "totp" {
+                    Text("种子无效").font(.caption).foregroundStyle(palette.danger)
                 } else {
                     Button {
-                        let firstVal = entry.fields.values.first ?? entry.title
-                        viewModel.clipboard.copySecret(firstVal, label: entry.title, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
+                        let firstVal = entry.fields.first { $0.isSecret && $0.value?.isEmpty == false }?.value ?? entry.name
+                        viewModel.clipboard.copySecret(firstVal, label: entry.name, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
                         viewModel.showToast("已复制 · \(viewModel.payload.clipboardClearSeconds)s 后自动清空")
                     } label: {
                         EndfieldIcon(.copy, size: 16, color: palette.muted)

@@ -39,7 +39,7 @@ struct PairingSheetView: View {
 
                         // 模式切换条
                         HStack(spacing: 4) {
-                            ForEach(Mode.allCases) { m in
+                            ForEach(viewModel.payload.syncSession == nil ? [Mode.scan, .manual] : [.myQR]) { m in
                                 let active = mode == m
                                 Button {
                                     parseError = nil
@@ -120,7 +120,12 @@ struct PairingSheetView: View {
                             }
 
                         case .myQR:
-                            localQRView
+                            if let session = viewModel.payload.syncSession, session.recoveryWrap != nil {
+                                localQRView
+                                PairingRequestsView(viewModel: viewModel)
+                            } else {
+                                Text("此旧版配对缺少恢复密钥封装，请在原桌面端添加新设备。")
+                            }
                         }
 
                         if let parseError {
@@ -148,7 +153,8 @@ struct PairingSheetView: View {
                         .foregroundStyle(palette.muted)
                 }
             }
-            .onChange(of: viewModel.payload.syncSession) { _, newSession in
+            .onAppear { if viewModel.payload.syncSession != nil { mode = .myQR } }
+            .onChange(of: viewModel.payload.syncSession?.deviceId) { _, newSession in
                 if newSession != nil {
                     dismiss()
                 }
@@ -192,7 +198,7 @@ struct PairingSheetView: View {
 
             HStack(spacing: 10) {
                 Button {
-                    viewModel.cancelActivePairing()
+                    Task { await viewModel.cancelActivePairing() }
                     parsedInvite = nil
                 } label: {
                     Text("取消配对")
@@ -262,18 +268,9 @@ struct PairingSheetView: View {
                         .lineSpacing(4)
                 }
 
-                if let localDevice {
-                    Divider().overlay(palette.line)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("本机公钥指纹（请与对方屏幕核对）")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.muted)
-                        Text(RelaySyncService.formatFingerprintBlocks(localDevice.fingerprint))
-                            .font(EndfieldTypography.mono(size: 12))
-                            .foregroundStyle(palette.ink)
-                            .lineSpacing(4)
-                    }
-                }
+                Text("批准后，本库的条目和分类将与该桌面库双向同步。若只想接收远端数据，请先新建空库。")
+                    .font(.footnote).foregroundStyle(palette.muted)
+                if let parseError { Text(parseError).font(.footnote).foregroundStyle(palette.danger) }
             }
             .padding(14)
             .background(palette.panel)
@@ -312,15 +309,8 @@ struct PairingSheetView: View {
                     Task {
                         isConfirming = true
                         defer { isConfirming = false }
-                        if viewModel.payload.autoFaceIDEnabled && viewModel.bioAuth.canEvaluateBiometrics() {
-                            do {
-                                try await viewModel.bioAuth.evaluateFaceID(reason: "验证 Face ID 以确认配对新设备")
-                            } catch {
-                                parseError = error.localizedDescription
-                                return
-                            }
-                        }
                         let ok = await viewModel.confirmPairing(invite: invite, peerName: peerDeviceName)
+                        if viewModel.pendingUntrustedCert != nil { dismiss() }
                         if !ok, let detail = viewModel.relayStatusDetail {
                             parseError = detail
                         }
@@ -342,7 +332,7 @@ struct PairingSheetView: View {
     // MARK: - 本机配对二维码（当已绑定中继时供其他设备扫码）
     private var localQRView: some View {
         VStack(spacing: 14) {
-            if !viewModel.payload.relayEndpoint.isEmpty,
+            if viewModel.payload.syncSession != nil,
                let fp = localDevice?.fingerprint,
                let invite = try? RelaySyncService.makeInvite(relayURL: viewModel.payload.relayEndpoint, fingerprint: fp),
                let qrImg = generateQRCode(from: invite) {

@@ -3,7 +3,7 @@ import SwiftUI
 /// Screen 03 · 条目详情（剪贴板 30s 清空提示 + 一键推至桌面 + 远程 MCP 授权管理）
 struct ItemDetailView: View {
     @Bindable var viewModel: VaultViewModel
-    let entryId: UUID
+    let entryId: String
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var revealedKeys: Set<String> = []
@@ -27,7 +27,7 @@ struct ItemDetailView: View {
 
                         VStack(alignment: .leading, spacing: 5) {
                             EndfieldEyebrow(terraToken: "DETAIL", suffix: entry.templateId.uppercased())
-                            Text(entry.title)
+                            Text(entry.name)
                                 .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(palette.ink)
                             HStack(spacing: 6) {
@@ -39,7 +39,7 @@ struct ItemDetailView: View {
                                     .background(palette.selected)
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                                Text(entry.folder)
+                                Text(viewModel.payload.categoryName(entry.category))
                                     .font(.system(size: 11))
                                     .foregroundStyle(palette.muted)
                                     .padding(.horizontal, 8)
@@ -71,62 +71,34 @@ struct ItemDetailView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
-                    // 跨端一键密文推送栏（仅当已配对其他桌面端设备时显示）
-                    if viewModel.payload.pushContinuityEnabled,
-                       let targetDevice = viewModel.payload.devices.first(where: { !$0.isCurrentDevice }) {
-                        HStack(spacing: 10) {
-                            EndfieldIcon(.sync, size: 17, color: palette.marker)
-                                .padding(8)
-                                .background(palette.soft)
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("推送至 \(targetDevice.name)")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(palette.ink)
-                                LocalizedLabel(.pushHint, lang: viewModel.language, size: 11)
-                                    .foregroundStyle(palette.muted)
-                            }
-                            Spacer()
-                            Button {
-                                viewModel.pushEntryToDesktop(entry, targetDevice: targetDevice)
-                            } label: {
-                                LocalizedLabel(.sendNow, lang: viewModel.language, size: 12, weight: .bold)
-                                    .foregroundStyle(palette.onAccent)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(palette.accent)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(12)
-                        .background(palette.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.accent, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                    }
-
-                    // 结构化字段卡片
-                    VStack(spacing: 0) {
-                        let orderedFields = tpl?.fields ?? []
-                        ForEach(Array(orderedFields.enumerated()), id: \.element.key) { idx, field in
-                            let rawVal = entry.fields[field.key] ?? ""
-                            if !rawVal.isEmpty {
-                                fieldRow(
-                                    label: field.localizedLabel(viewModel.language),
-                                    value: rawVal,
-                                    key: field.key,
-                                    isSecret: field.isSecret,
-                                    isMono: field.isMonospace || field.isSecret
-                                )
-                                if idx < orderedFields.count - 1 || !entry.notes.isEmpty {
-                                    Divider().overlay(palette.line)
+                    if viewModel.payload.pushContinuityEnabled, let desktop = viewModel.linkedDesktop {
+                        Menu {
+                            ForEach(entry.fields) { field in
+                                if let value = field.value, !value.isEmpty {
+                                    Button(field.label) {
+                                        Task { await viewModel.push(value, to: desktop) }
+                                    }
                                 }
                             }
+                        } label: {
+                            Label("选择字段并发送至 \(desktop.name)", systemImage: "arrow.up.forward.app")
+                                .font(.subheadline.bold()).foregroundStyle(palette.marker)
+                                .frame(maxWidth: .infinity).padding(12)
+                                .background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
                         }
+                    }
 
-                        if !entry.notes.isEmpty {
-                            fieldRow(label: "附加信息 / 备注", value: entry.notes, key: "_notes", isSecret: false, isMono: true)
+                    VStack(spacing: 0) {
+                        ForEach(entry.fields) { field in
+                            if let value = field.value, !value.isEmpty {
+                                let definition = field.role?.field ?? tpl?.fields.first { $0.key == field.id }
+                                fieldRow(label: definition?.localizedLabel(viewModel.language) ?? field.label,
+                                         value: value, key: field.id, isSecret: field.isSecret,
+                                         isMono: field.isSecret || definition?.isMonospace == true)
+                            }
+                        }
+                        if let notes = entry.notes, !notes.isEmpty {
+                            fieldRow(label: "附加信息 / 备注", value: notes, key: "_notes", isSecret: false, isMono: true)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -140,19 +112,17 @@ struct ItemDetailView: View {
                             LocalizedLabel(.syncStatus, lang: viewModel.language, size: 12)
                                 .foregroundStyle(palette.muted)
                             Spacer()
-                            LocalizedLabel(.synced, lang: viewModel.language, size: 11, weight: .medium)
-                                .foregroundStyle(palette.ok)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 3)
-                                .background(palette.okBg)
-                                .overlay(Capsule().stroke(palette.ok, lineWidth: 0.75))
-                                .clipShape(Capsule())
+                            let journal = viewModel.payload.journal
+                            if viewModel.payload.syncSession == nil { Text("仅本机") }
+                            else if journal.conflicts[entry.id] != nil { Text("待解决冲突").foregroundStyle(palette.danger) }
+                            else if journal.dirty.contains(entry.id) || journal.inflight?.id == entry.id { Text("待上传") }
+                            else { LocalizedLabel(.synced, lang: viewModel.language, size: 11, weight: .medium).foregroundStyle(palette.ok) }
                         }
                         HStack {
                             LocalizedLabel(.lastModified, lang: viewModel.language, size: 12)
                                 .foregroundStyle(palette.muted)
                             Spacer()
-                            Text(entry.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                            Text(viewModel.payload.modified[entry.id]?.formatted(date: .abbreviated, time: .shortened) ?? "—")
                                 .font(EndfieldTypography.mono(size: 12))
                                 .foregroundStyle(palette.ink)
                         }
@@ -160,19 +130,7 @@ struct ItemDetailView: View {
                             LocalizedLabel(.mcpGrant, lang: viewModel.language, size: 12)
                                 .foregroundStyle(palette.muted)
                             Spacer()
-                            if let client = entry.mcpClientLabel, let mins = entry.mcpRemainingMinutes {
-                                Button {
-                                    viewModel.toggleRemoteMCPPause(for: entry.id)
-                                } label: {
-                                    Text("已授权 \(client) (\(mins)m) · 点击暂停")
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(palette.marker)
-                                }
-                            } else {
-                                Text("桌面端只读管理")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.faint)
-                            }
+                            Text("在「设备与联动」中管理").font(.caption).foregroundStyle(palette.muted)
                         }
                     }
                     .padding(14)
@@ -182,8 +140,7 @@ struct ItemDetailView: View {
 
                     // 移入回收站按钮
                     Button {
-                        viewModel.moveToTrash(entry)
-                        dismiss()
+                        if viewModel.setTrashed(entry, trashed: true) { dismiss() }
                     } label: {
                         LocalizedLabel(.deleteToTrash, lang: viewModel.language, size: 13, weight: .medium)
                             .foregroundStyle(palette.danger)

@@ -1,10 +1,14 @@
 import SwiftUI
 
-/// Screen 06 · 本机设置（无感 Face ID / 外观主题 / 下拉语言菜单含 TERRA 纯字形彩蛋 / 本地日志清理 / 关于）
+/// Screen 06 · 本机设置（无感 Face ID / 超时锁定 / 剪贴板 / 改密 / 回收站 / 备份恢复 / 语言与主题 / 日志 / 关于）
 struct SettingsView: View {
     @Bindable var viewModel: VaultViewModel
     @Environment(\.palette) private var palette
-    @State private var showPokeyShare = false
+    @State private var showRenameVaultAlert = false
+    @State private var renameVaultDraft = ""
+    @State private var showChangePasswordSheet = false
+    @State private var showTrashSheet = false
+    @State private var showBackupRestoreSheet = false
     @State private var showAboutSheet = false
 
     var body: some View {
@@ -25,14 +29,24 @@ struct SettingsView: View {
                         .background(palette.soft)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(viewModel.payload.vaultName)
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(palette.ink)
-                        Text("\(viewModel.activeEntries.count) 条条目 · 本地离线加密")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.muted)
+                    Button {
+                        renameVaultDraft = viewModel.payload.vaultName
+                        showRenameVaultAlert = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(viewModel.payload.vaultName)
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(palette.ink)
+                                EndfieldIcon(.edit, size: 12, color: palette.muted)
+                            }
+                            Text("\(viewModel.activeEntries.count) 条条目 · 本地离线加密")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.muted)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     Spacer()
                     Button {
                         viewModel.lockVault()
@@ -58,8 +72,8 @@ struct SettingsView: View {
 
                 VStack(spacing: 0) {
                     Toggle(isOn: Binding(
-                        get: { viewModel.payload.autoFaceIDEnabled },
-                        set: { viewModel.setAutoFaceID($0) }
+                        get: { viewModel.autoFaceIDEnabled },
+                        set: { enabled in Task { await viewModel.setAutoFaceID(enabled) } }
                     )) {
                         LocalizedLabel(.autoFaceID, lang: viewModel.language, size: 14, weight: .medium)
                             .foregroundStyle(palette.ink)
@@ -70,16 +84,62 @@ struct SettingsView: View {
                     .frame(minHeight: 48)
 
                     Divider().overlay(palette.line)
-                    settingValueRow(.idleLock, value: "\(viewModel.payload.idleLockMinutes) 分钟")
+                    Menu {
+                        ForEach([1, 5, 15, 30, 0], id: \.self) { minutes in
+                            Button {
+                                viewModel.update("SETTING_IDLE_LOCK") { $0.idleLockMinutes = minutes }
+                            } label: {
+                                HStack {
+                                    Text(minutes == 0 ? "永不" : "\(minutes) 分钟")
+                                    if viewModel.payload.idleLockMinutes == minutes {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        settingValueRow(
+                            .idleLock,
+                            value: viewModel.payload.idleLockMinutes == 0 ? "永不" : "\(viewModel.payload.idleLockMinutes) 分钟"
+                        )
+                    }
 
                     Divider().overlay(palette.line)
-                    settingValueRow(.clipboardClear, value: "\(viewModel.payload.clipboardClearSeconds) 秒")
+                    Menu {
+                        ForEach([15, 30, 60, 120], id: \.self) { seconds in
+                            Button {
+                                viewModel.update("SETTING_CLIPBOARD_TTL") { $0.clipboardClearSeconds = seconds }
+                            } label: {
+                                HStack {
+                                    Text("\(seconds) 秒")
+                                    if viewModel.payload.clipboardClearSeconds == seconds {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        settingValueRow(.clipboardClear, value: "\(viewModel.payload.clipboardClearSeconds) 秒")
+                    }
+
+                    Divider().overlay(palette.line)
+                    Button {
+                        showChangePasswordSheet = true
+                    } label: {
+                        settingValueRow(.changeMasterPassword, value: "已启用")
+                    }
+                    .buttonStyle(.plain)
 
                     Divider().overlay(palette.line)
                     Button {
                         viewModel.selectedTab = .sync
                     } label: {
-                        settingValueRow(.multiDeviceLinkage, value: "已开启 · \(viewModel.payload.devices.count) 台设备")
+                        settingValueRow(
+                            .multiDeviceLinkage,
+                            value: viewModel.payload.syncSession != nil
+                                ? "已联动 · \(viewModel.payload.devices.count) 台设备"
+                                : "未配对 · 仅本机"
+                        )
                     }
                     .buttonStyle(.plain)
                 }
@@ -154,7 +214,7 @@ struct SettingsView: View {
 
                 VStack(spacing: 0) {
                     Button {
-                        viewModel.selectedTab = .categories
+                        showTrashSheet = true
                     } label: {
                         dataRow(icon: .trash, title: .trash, rightText: "\(viewModel.trashedEntries.count) 项 · \(viewModel.payload.trashRetentionDays) 天")
                     }
@@ -162,9 +222,9 @@ struct SettingsView: View {
 
                     Divider().overlay(palette.line)
                     Button {
-                        showPokeyShare = true
+                        showBackupRestoreSheet = true
                     } label: {
-                        dataRow(icon: .backup, title: .backupAndRestore, rightText: "加密快照 / .pokey")
+                        dataRow(icon: .backup, title: .backupAndRestore, rightText: ".pobackup / .pokey")
                     }
                     .buttonStyle(.plain)
 
@@ -189,7 +249,7 @@ struct SettingsView: View {
                         .buttonStyle(.plain)
 
                         Button {
-                            viewModel.clearAuditLogs()
+                            viewModel.update { $0.auditLogs.removeAll() }
                         } label: {
                             LocalizedLabel(.clearLogs, lang: viewModel.language, size: 11, weight: .medium)
                                 .foregroundStyle(palette.danger)
@@ -223,21 +283,30 @@ struct SettingsView: View {
             AuditLogSheetView(viewModel: viewModel)
                 .environment(\.palette, palette)
         }
+        .sheet(isPresented: $showChangePasswordSheet) {
+            ChangePasswordSheetView(viewModel: viewModel)
+                .environment(\.palette, palette)
+        }
+        .sheet(isPresented: $showTrashSheet) {
+            TrashManagementSheetView(viewModel: viewModel)
+                .environment(\.palette, palette)
+        }
+        .sheet(isPresented: $showBackupRestoreSheet) {
+            BackupRestoreSheetView(viewModel: viewModel)
+                .environment(\.palette, palette)
+        }
         .sheet(isPresented: $showAboutSheet) {
             AboutSheetView(viewModel: viewModel)
                 .environment(\.palette, palette)
         }
-        .alert("导出 .pokey 恢复凭据", isPresented: $showPokeyShare) {
-            Button("复制恢复密钥") {
-                if let data = viewModel.exportPokeyData(),
-                   let str = String(data: data, encoding: .utf8) {
-                    viewModel.clipboard.copySecret(str, label: ".pokey 恢复凭据", clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
-                    viewModel.showToast("已安全复制 .pokey 恢复凭据（30s 清空）")
-                }
-            }
+        .alert("重命名保险库", isPresented: $showRenameVaultAlert) {
+            TextField("保险库名称", text: $renameVaultDraft)
             Button("取消", role: .cancel) {}
+            Button("保存") {
+                viewModel.renameVault(renameVaultDraft)
+            }
         } message: {
-            Text("请将 .pokey 恢复密钥与加密快照分开离线存放，切勿上传至公共云盘。")
+            Text("更新本机主保险库显示名称。")
         }
     }
 
@@ -299,156 +368,5 @@ struct SettingsView: View {
         .padding(.vertical, 12)
         .frame(minHeight: 48)
         .contentShape(Rectangle())
-    }
-}
-
-private struct AuditLogSheetView: View {
-    @Bindable var viewModel: VaultViewModel
-    @Environment(\.palette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if viewModel.payload.auditLogs.isEmpty {
-                    VStack(spacing: 12) {
-                        EndfieldIcon(.safe, size: 28, color: palette.faint)
-                        Text("暂无本地操作日志")
-                            .font(.system(size: 14))
-                            .foregroundStyle(palette.muted)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List {
-                        ForEach(viewModel.payload.auditLogs) { log in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(log.actionCode)
-                                        .font(EndfieldTypography.mono(size: 12, weight: .bold))
-                                        .foregroundStyle(palette.marker)
-                                    Text(log.detail)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(palette.ink)
-                                }
-                                Spacer()
-                                Text(log.timestamp.formatted(date: .omitted, time: .standard))
-                                    .font(EndfieldTypography.mono(size: 11))
-                                    .foregroundStyle(palette.muted)
-                            }
-                            .padding(.vertical, 6)
-                            .listRowBackground(palette.panel)
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .background(palette.bg.ignoresSafeArea())
-            .navigationTitle("本地操作日志（最近 200 条）")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("清理") {
-                        viewModel.clearAuditLogs()
-                    }
-                    .foregroundStyle(palette.danger)
-                    .disabled(viewModel.payload.auditLogs.isEmpty)
-                }
-            }
-        }
-    }
-}
-
-private struct AboutSheetView: View {
-    @Bindable var viewModel: VaultViewModel
-    @Environment(\.palette) private var palette
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    VStack(spacing: 10) {
-                        EndfieldIcon(.crystal, size: 36, color: palette.volt)
-                            .padding(16)
-                            .background(palette.panel)
-                            .overlay(RoundedRectangle(cornerRadius: 18).stroke(palette.volt, lineWidth: 1.5))
-                            .clipShape(RoundedRectangle(cornerRadius: 18))
-
-                        Text("ProtoOrigin")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(palette.ink)
-
-                        Text("协议源石 · 离线优先个人密钥库")
-                            .font(.system(size: 13))
-                            .foregroundStyle(palette.muted)
-
-                        TerraScriptText(text: "PROTOCOL-ORIGINIUM", size: 12, tracking: 1.4, color: palette.muted)
-                    }
-                    .padding(.top, 12)
-
-                    VStack(spacing: 0) {
-                        infoRow("当前版本", "v0.3.4 (iOS)")
-                        Divider().overlay(palette.line)
-                        infoRow("本地加密", "ChaCha20-Poly1305")
-                        Divider().overlay(palette.line)
-                        infoRow("开源协议", "MIT License")
-                        Divider().overlay(palette.line)
-                        infoRow("终末地字体", "EndfieldByButan (CC BY-NC 4.0)")
-                    }
-                    .background(palette.panel)
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                    Button {
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            viewModel.showAuditLogSheet = true
-                        }
-                    } label: {
-                        HStack {
-                            EndfieldIcon(.safe, size: 16, color: palette.marker)
-                            Text("查看本地操作日志（\(viewModel.payload.auditLogs.count) 条）")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(palette.ink)
-                            Spacer()
-                            EndfieldIcon(.right, size: 13, color: palette.faint)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 48)
-                        .background(palette.panel)
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(16)
-            }
-            .background(palette.bg.ignoresSafeArea())
-            .navigationTitle("关于 ProtoOrigin")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-
-    private func infoRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.muted)
-            Spacer()
-            Text(value)
-                .font(EndfieldTypography.mono(size: 12))
-                .foregroundStyle(palette.ink)
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 48)
     }
 }
