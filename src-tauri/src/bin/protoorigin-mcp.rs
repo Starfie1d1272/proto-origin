@@ -193,6 +193,7 @@ fn run() -> anyhow::Result<()> {
                                 "AUTH_INVALID"
                                 | "AUTH_EXPIRED"
                                 | "AUTH_REVOKED"
+                                | "AUTH_PAUSED"
                                 | "VAULT_LOCKED"
                                 | "INACCESSIBLE"
                                 | "DESKTOP_NOT_RUNNING"
@@ -216,6 +217,7 @@ fn run() -> anyhow::Result<()> {
                                 "AUTH_INVALID" => {
                                     "Provide a valid temporary auth_code from ProtoOrigin (or set PROTOORIGIN_MCP_TOKEN)."
                                 }
+                                "AUTH_PAUSED" => "Resume the paused grant in ProtoOrigin.",
                                 "AUTH_REVOKED" | "AUTH_EXPIRED" => {
                                     "Issue a new temporary auth_code in ProtoOrigin and pass it via auth_code."
                                 }

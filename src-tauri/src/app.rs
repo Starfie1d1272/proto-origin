@@ -155,6 +155,12 @@ fn background_sync(
                     {
                         let _ = app.emit("changed", ());
                     }
+                    if let Err(err) = sync.receive_signals(&app, &engine) {
+                        // 旧中继没有临时联动接口，既有记录同步仍然可用。
+                        if err.to_string() != "NOT_FOUND" {
+                            eprintln!("ProtoOrigin: device message failed");
+                        }
+                    }
                     delay = Duration::from_secs(10);
                     failures = 0;
                 }
@@ -324,6 +330,7 @@ fn dispatch_blocking(app: &AppHandle, action: &str, args: &Value) -> Result<Valu
             let _ = runtime.wake.try_send(());
             Value::Null
         }
+        "mcp_remote_issue" => runtime.sync.remote_issue(&runtime.engine, args)?,
         "sync_status" | "sync_bind" | "sync_now" | "sync_unbind" | "relay_probe" | "devices"
         | "device_revoke" | "pair_start" | "pair_status" | "pair_poll" | "pair_requests"
         | "pair_decide" | "pair_claim" | "pair_cancel" | "conflicts" | "conflict_field"

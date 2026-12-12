@@ -395,6 +395,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
     ({
       active: t("有效", "Active"),
       revoked: t("已吊销", "Revoked"),
+      paused: t("已暂停", "Paused"),
       expired: t("已过期", "Expired"),
       pending: t("待核验", "Pending"),
       rejected: t("已拒绝", "Rejected"),
@@ -2691,7 +2692,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
 
     // ─── Tab 1: 本机授权 ───
     const grantsSection = addPanel(t("本机授权", "Grants"), "grants");
-    const inactiveGrants = grants.filter((g) => g.status !== "active");
+    const inactiveGrants = grants.filter((g) => g.status === "expired" || g.status === "revoked");
     if (forwardEnabled) {
       const banner = document.createElement("p");
       banner.className = "sync-banner ok";
@@ -2796,7 +2797,12 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
       footer.append(details);
       const cardActions = document.createElement("div");
       cardActions.className = "mcp-grant-actions";
-      if (grant.status === "active") {
+      if (grant.status === "active" || grant.status === "paused") {
+        const paused = grant.status === "paused";
+        cardActions.append(button(paused ? t("恢复授权", "Resume") : t("暂停授权", "Pause"), async () => {
+          await invoke(paused ? "mcp_resume" : "mcp_pause", { id: grant.id });
+          if (alive()) await rerender({ tab: "grants" });
+        }));
         if (grant.has_token) {
           const copyCodeBtn = document.createElement("button");
           copyCodeBtn.type = "button";
@@ -3436,6 +3442,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         invalid: t("授权码无效", "Invalid code"),
         expired: t("已过期", "Expired"),
         revoked: t("已吊销", "Revoked"),
+      paused: t("已暂停", "Paused"),
         inaccessible: t("超出范围", "Inaccessible"),
         forward_disabled: t("转发未开启", "Forward disabled"),
         host_blocked: t("域名拦截", "Host blocked"),
@@ -3591,6 +3598,27 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
           scopeBlock.append(editor.el);
           form.append(scopeBlock);
 
+          const approval = document.createElement("select");
+          approval.className = "connection-input";
+          approval.add(new Option(t("仅在本机确认", "Confirm locally"), ""));
+          const approvalRow = document.createElement("label");
+          approvalRow.className = "connection-field";
+          approvalRow.append(t("确认方式", "Confirmation"), approval);
+          const peers = new Map();
+          approvalRow.append(button(t("选择已配对手机", "Select a paired phone"), async () => {
+            const [devices, status] = await Promise.all([invoke("devices", {}), invoke("sync_status", {})]);
+            peers.clear();
+            approval.length = 1;
+            for (const device of devices) {
+              if (device.revoked || device.id === status.device_id || !device.sign_pk) continue;
+              peers.set(device.id, device);
+              approval.add(new Option(device.label + " · " + fpShort(device.fingerprint), device.id));
+            }
+            if (!peers.size) throw new Error(t("没有可用的联动设备，请检查配对及中继版本", "No paired phone available. Check pairing and relay version."));
+            approval.selectedIndex = 1;
+          }));
+          form.append(approvalRow);
+
           // 5. 风险确认
           const acknowledge = document.createElement("label");
           acknowledge.className = "connection-check";
@@ -3624,13 +3652,26 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
                 t("请至少为一个条目类型勾选字段。", "Select fields for at least one item type."),
               );
             }
-            const grant = await invoke("mcp_issue", {
+            const request = {
               type_scope: editor.state.typeScope,
               categories: editor.state.categories,
               mode: chosenMode,
               label: labelInput.value.trim(),
               minutes: chosenMinutes,
-            });
+            };
+            const peer = peers.get(approval.value);
+            if (peer) {
+              approval.disabled = true;
+              message(form, t("请在手机「设备与联动」中核对并审批，90 秒后失效。", "Approve on your phone within 90 seconds."));
+            }
+            let grant;
+            try {
+              grant = peer
+                ? await invoke("mcp_remote_issue", { peer, grant: request })
+                : await invoke("mcp_issue", request);
+            } finally {
+              approval.disabled = false;
+            }
             if (!alive()) return;
             close();
             showIssuedTokenModal(grant);

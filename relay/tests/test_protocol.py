@@ -178,6 +178,31 @@ class ProtocolTests(unittest.TestCase):
         devices = self.call('GET', '/devices', device=self.a)
         self.assertTrue(next(d for d in devices if d['id'] == b.id)['revoked'])
 
+    def test_signals_are_signed_ephemeral_and_recipient_only(self):
+        b, _, _ = self.start()
+        self.call('POST', '/pairings/' + b.id + '/decision', self.decision(b), device=self.a)
+        self.claim(b)
+        op, thread = uid(), uid()
+        expires = self.now[0] + 30
+        body = b64(SealedBox(b.box.public_key).encrypt(b'fixture'))
+        signed = '\n'.join(['protoorigin-signal-v1', self.epoch, self.a.id, b.id, op, thread, str(expires), body])
+        packet = dict(id=op, recipient=b.id, thread=thread, expires=expires, body=body,
+                      signature=b64(self.a.sign.sign(signed.encode()).signature))
+        self.call('POST', '/signals', {**packet, 'id': uid()}, device=self.a, status=401)
+        self.call('POST', '/signals', packet, device=self.a)
+        self.assertEqual(self.call('POST', '/signals/receive', {'thread': thread}, device=self.a), [])
+        self.assertEqual(self.call('POST', '/signals/receive', {}, device=b), [])
+        messages = self.call('POST', '/signals/receive', {'thread': thread}, device=b)
+        self.assertEqual([m['body'] for m in messages], [body])
+        self.assertEqual(self.call('POST', '/signals/receive', {'thread': thread}, device=b), [])
+        self.call('POST', '/signals', packet, device=self.a, status=409)
+        self.assertFalse(self.call('GET', '/changes', device=b)['changes'])
+        self.now[0] += 31
+        self.call('POST', '/signals', packet, device=self.a, status=400)
+        self.call('DELETE', '/devices/' + b.id, {'op': uid()}, device=self.a)
+        self.call('POST', '/signals/receive', {}, device=b, status=403)
+        self.call('POST', '/signals', packet, device=self.a, status=404)
+
     def test_pairing_proof_reject_cancel_expiry_and_approver_revocation(self):
         b, _, _ = self.start()
         op = uid()

@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 
 #[path = "sync/conflicts.rs"]
 mod conflicts;
+#[path = "sync/continuity.rs"]
+mod continuity;
 
 #[derive(Serialize, Deserialize)]
 struct Identity {
@@ -134,11 +136,14 @@ fn bytes32(s: &str) -> Result<[u8; 32]> {
         .map_err(|_| anyhow!("设备公钥或私钥长度无效"))
 }
 fn fingerprint(s: &str, b: &str) -> Result<String> {
+    Ok(device_fingerprint(&bytes32(s)?, &bytes32(b)?))
+}
+fn device_fingerprint(sign: &[u8; 32], box_key: &[u8; 32]) -> String {
     let mut h = Sha256::new();
     h.update(b"protoorigin-device-v1\0");
-    h.update(bytes32(s)?);
-    h.update(bytes32(b)?);
-    Ok(hex::encode(h.finalize()))
+    h.update(sign);
+    h.update(box_key);
+    hex::encode(h.finalize())
 }
 /// 规范化公钥指纹：忽略空白、连字符和冒号并转为小写，严格校验完整 64 位十六进制（256 位）。
 fn normalize_fingerprint(raw: &str) -> Result<String> {
@@ -739,23 +744,11 @@ impl SyncService {
                     bail!("冲突记录标识不符");
                 }
                 if !remote.body.is_empty() {
-                    v.decode_record(&remote.id, &remote.body)?;
-                }
-                if !remote.body.is_empty() {
-                    let local_body: String = v.conn.query_row(
-                        "SELECT body FROM records WHERE id=?1",
-                        [&remote.id],
-                        |r| r.get(0),
-                    )?;
-                    if v.decode_record(&remote.id, &remote.body)?["type"] == "deleted"
-                        || v.decode_record(&remote.id, &local_body)?["type"] == "deleted"
-                    {
-                        let cursor = meta(v, "cursor")?.unwrap_or_default();
-                        v.apply_remote(&[remote], &cursor)?;
-                        v.conn
-                            .execute("DELETE FROM meta WHERE key='sync_inflight'", [])?;
-                        continue;
-                    }
+                    // 与拉取共用一次认证和落库，待上传记录自动转为冲突，永久删除仍优先。
+                    let cursor = meta(v, "cursor")?.unwrap_or_default();
+                    v.apply_remote(&[remote], &cursor)?;
+                    v.conn.execute("DELETE FROM meta WHERE key='sync_inflight'", [])?;
+                    continue;
                 }
                 let tx = v.conn.transaction()?;
                 tx.execute("INSERT INTO conflicts(id,body,version,source) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET body=excluded.body,version=excluded.version,source=excluded.source",params![remote.id,remote.body,remote.version,remote.source])?;

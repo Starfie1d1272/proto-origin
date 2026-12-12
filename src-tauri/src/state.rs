@@ -853,14 +853,14 @@ impl Engine {
                 }
             }
             "mcp_policy_get" | "mcp_policy_save" | "mcp_list" | "mcp_issue" | "mcp_revoke"
-            | "mcp_delete" | "mcp_prune" | "audit" | "audit_clear" => {
+            | "mcp_pause" | "mcp_resume" | "mcp_delete" | "mcp_prune" | "audit" | "audit_clear" => {
                 let result =
                     grants::command(self.vault.as_mut().context("请先解锁密钥库")?, action, args)?;
                 if action == "mcp_issue" {
                     self.fresh_token_hash =
                         Some(Sha256::digest(arg(&result, "token")?.as_bytes()).into());
                 }
-                if matches!(action, "mcp_revoke" | "mcp_delete" | "mcp_prune") {
+                if matches!(action, "mcp_revoke" | "mcp_pause" | "mcp_delete" | "mcp_prune") {
                     self.fresh_token_hash = None;
                 }
                 Ok(result)
@@ -942,6 +942,8 @@ impl Engine {
                     | "mcp_policy_save"
                     | "mcp_issue"
                     | "mcp_revoke"
+                    | "mcp_pause"
+                    | "mcp_resume"
                     | "mcp_delete"
                     | "mcp_prune"
                     | "audit_clear"

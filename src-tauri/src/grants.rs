@@ -41,6 +41,11 @@ pub struct McpPolicy {
 
 #[derive(Serialize, Deserialize)]
 struct Grant {
+    /// 只有实际批准过本次签发的设备可查询或远程吊销该授权。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_by: Option<String>,
+    #[serde(default)]
+    paused: bool,
     /// 兼容旧版按条目 ID 授权的既有记录；新签发统一使用 type_scope。
     #[serde(default)]
     scope: BTreeMap<String, Vec<String>>,
@@ -63,6 +68,29 @@ struct Grant {
     expires_at: Option<i64>,
     last_used: Option<i64>,
     revoked: bool,
+}
+
+impl Grant {
+    fn status(&self, now: i64) -> &'static str {
+        if self.revoked {
+            "revoked"
+        } else if self.expires_at.is_some_and(|at| now >= at) {
+            "expired"
+        } else if self.paused {
+            "paused"
+        } else {
+            "active"
+        }
+    }
+
+    fn require_active(&self, now: i64) -> Result<()> {
+        match self.status(now) {
+            "active" => Ok(()),
+            "expired" => bail!("AUTH_EXPIRED"),
+            "paused" => bail!("AUTH_PAUSED"),
+            _ => bail!("AUTH_REVOKED"),
+        }
+    }
 }
 
 pub enum AccessPlan {
@@ -257,6 +285,7 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
             let id = random_id();
             let token = random_token();
             let grant = Grant {
+                approved_by: args["approved_by"].as_str().map(str::to_owned),
                 scope: legacy_scope,
                 type_scope,
                 categories,
@@ -271,6 +300,7 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
                 },
                 last_used: None,
                 revoked: false,
+                paused: false,
             };
             let body = v.seal(&format!("grant/{id}"), &serde_json::to_vec(&grant)?)?;
             v.conn.execute(
@@ -295,16 +325,11 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
             for row in rows {
                 let (id, body) = row?;
                 let g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-                let status = if g.revoked {
-                    "revoked"
-                } else if g.expires_at.is_some_and(|t| now >= t) {
-                    "expired"
-                } else {
-                    "active"
-                };
+                let status = g.status(now);
                 values.push(json!({
                     "id": id,
                     "label": g.label,
+                    "approved_by": g.approved_by,
                     "mode": g.mode,
                     "type_scope": g.type_scope,
                     "scope": g.scope,
@@ -318,7 +343,7 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
             }
             Ok(json!(values))
         }
-        "mcp_revoke" => {
+        "mcp_revoke" | "mcp_pause" | "mcp_resume" => {
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
@@ -327,8 +352,17 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
                 v.conn
                     .query_row("SELECT body FROM grants WHERE id=?1", [id], |r| r.get(0))?;
             let mut g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-            g.revoked = true;
-            g.token = None;
+            if let Some(peer) = args["peer"].as_str() {
+                if g.approved_by.as_deref() != Some(peer) {
+                    bail!("该设备无权管理此授权");
+                }
+            }
+            if action == "mcp_revoke" {
+                g.revoked = true;
+                g.token = None;
+            } else {
+                g.paused = action == "mcp_pause";
+            }
             v.conn.execute(
                 "UPDATE grants SET body=?2 WHERE id=?1",
                 params![
@@ -347,7 +381,7 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
                 v.conn
                     .query_row("SELECT body FROM grants WHERE id=?1", [id], |r| r.get(0))?;
             let g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-            let active = !g.revoked && g.expires_at.is_none_or(|t| now < t);
+            let active = matches!(g.status(now), "active" | "paused");
             if active {
                 bail!("GRANT_STILL_ACTIVE");
             }
@@ -365,7 +399,7 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
             let mut removed = 0usize;
             for (id, body) in rows {
                 let g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-                let active = !g.revoked && g.expires_at.is_none_or(|t| now < t);
+                let active = matches!(g.status(now), "active" | "paused");
                 if !active {
                     v.conn.execute("DELETE FROM grants WHERE id=?1", [&id])?;
                     removed += 1;
@@ -402,12 +436,7 @@ pub fn active_token(v: &Vault, id: &str, now: i64) -> Result<Zeroizing<String>> 
         .query_row("SELECT body FROM grants WHERE id=?1", [id], |r| r.get(0))
         .map_err(|_| anyhow!("INVALID_ID"))?;
     let g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-    if g.revoked {
-        bail!("AUTH_REVOKED");
-    }
-    if g.expires_at.is_some_and(|t| now >= t) {
-        bail!("AUTH_EXPIRED");
-    }
+    g.require_active(now)?;
     let token = g.token.ok_or_else(|| anyhow!("TOKEN_UNAVAILABLE"))?;
     Ok(Zeroizing::new(token))
 }
@@ -441,6 +470,7 @@ pub fn audit_outcome(err_code: &str) -> &'static str {
     match err_code {
         "AUTH_INVALID" => "invalid",
         "AUTH_REVOKED" => "revoked",
+        "AUTH_PAUSED" => "paused",
         "AUTH_EXPIRED" => "expired",
         "INACCESSIBLE" => "inaccessible",
         "SECRET_ISOLATED" => "secret_isolated",
@@ -603,12 +633,7 @@ pub fn prepare_access(
     let result: Result<(AccessPlan, Option<String>)> = (|| {
         let (id, body) = found.ok_or_else(|| anyhow!("AUTH_INVALID"))?;
         let mut g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-        if g.revoked {
-            bail!("AUTH_REVOKED");
-        }
-        if g.expires_at.is_some_and(|t| now >= t) {
-            bail!("AUTH_EXPIRED");
-        }
+        g.require_active(now)?;
         let policy = load_policy(v)?;
         let forward_active = policy.forward.enabled || g.mode == GrantMode::Forward;
         let effective_mode = if forward_active { "forward" } else { "direct" };
@@ -1809,6 +1834,29 @@ mod tests {
             .all(|body| !body.contains(id) && !body.contains(token)));
         drop(v);
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn remote_grants_only_allow_the_approving_device_to_manage_access() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut v = Vault::prepare("grant-fixture")?.finish(root.path())?;
+        let grant = command(&mut v, "mcp_issue", &json!({
+            "type_scope":{"token":["token"]}, "minutes":10, "approved_by":"phone"
+        }))?;
+        let id = grant["id"].as_str().unwrap();
+        let token = grant["token"].as_str().unwrap();
+        let now = crate::vault::now();
+        let args = json!({"id":id,"peer":"phone"});
+        assert!(command(&mut v, "mcp_revoke", &json!({"id":id,"peer":"different"})).is_err());
+        command(&mut v, "mcp_pause", &args)?;
+        assert_eq!(active_token(&v, id, now).unwrap_err().to_string(), "AUTH_PAUSED");
+        assert!(access(&mut v, token, "list_authorized_items", &json!({}), now).is_err());
+        assert_eq!(command(&mut v, "mcp_prune", &json!({}))?["removed"], 0);
+        command(&mut v, "mcp_resume", &args)?;
+        assert_eq!(active_token(&v, id, now)?.as_str(), token);
+        command(&mut v, "mcp_revoke", &args)?;
+        assert_eq!(active_token(&v, id, now).unwrap_err().to_string(), "AUTH_REVOKED");
         Ok(())
     }
 

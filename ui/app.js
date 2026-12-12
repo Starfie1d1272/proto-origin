@@ -1684,6 +1684,7 @@ async function about() {
     category_save: ["保存分类", "Saved category"], category_delete: ["删除分类", "Deleted category"],
     change_password: ["修改主密码", "Changed master password"], preferences: ["更新终端设置", "Updated terminal settings"],
     mcp_policy_save: ["更新 MCP 字段与转发策略", "Updated MCP policy"],
+    mcp_pause: ["暂停 MCP 授权", "Paused MCP grant"], mcp_resume: ["恢复 MCP 授权", "Resumed MCP grant"],
     mcp_issue: ["签发 MCP 授权", "Issued MCP grant"], mcp_revoke: ["吊销 MCP 授权", "Revoked MCP grant"],
     mcp_delete: ["删除失效 MCP 授权记录", "Deleted inactive MCP grant"], mcp_prune: ["清理失效 MCP 授权记录", "Pruned inactive MCP grants"],
     audit_clear: ["清除 MCP 访问记录", "Cleared MCP access history"], auto_unlock: ["修改启动验证设置", "Changed startup unlock setting"],
@@ -2852,6 +2853,9 @@ async function start() {
         return invoke("locked_view_ready");
       })
       .catch(error);
+  });
+  await window.__TAURI__.event.listen("continuity-copied", () => {
+    toast(t("已从手机复制，30 秒后清除", "Copied from phone. Clears in 30 seconds."));
   });
   await window.__TAURI__.event.listen("sync-error", () => {
     if (!status.unlocked || !app.querySelector(".shell")) return;
