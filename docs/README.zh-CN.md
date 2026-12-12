@@ -108,6 +108,23 @@
 
 两端直接共用 `ui/` 下的静态前端与统一离线图标。以下命令均在项目根目录执行。
 
+### iOS 开发构建
+
+在 Apple Silicon Mac 上安装 Xcode 16 或更高版本及 Rust，执行以下命令安装编译目标并查看可用设备。
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinations
+```
+
+打开 [Xcode 工程](../ios/ProtoOrigin.xcodeproj)，选择已安装的 iOS 模拟器，使用「Product → Test」运行测试。若 rustup 不在默认目录，可在本机 `ios/Rust.local.xcconfig` 设置 `CARGO_HOME` 和 `RUSTUP_HOME`。Xcode 按目标平台编译共享加密库，模板与字体直接取自 `ui/`。
+
+- **分类管理**　使用分类行右侧菜单重命名或删除。删除后普通条目和回收站条目都归入默认分类。默认分类的名称仅保存在本机，留空恢复为「未分类」。
+- **配对与同步**　用手机扫描桌面接入码，在桌面核对手机完整指纹再批准。配对后会上传当前库的条目和分类。要单独接收已有桌面库，请先建空库。同一条目发生冲突时，在联动页选择本机版本、远端版本或逐字段合并。永久删除会同步至其他终端。
+- **备份与恢复**　将 `.pobackup` 与配套的 `.pokey` 分开保管。恢复时选择主密码或凭据文件。使用凭据时需设置新密码。旧版 iOS `.poenc` 可以导入。恢复创建独立新库，保留原库，请重新配对并导出新库的恢复凭据。
+- **联动**　需同时更新中继和两端客户端。两端保持解锁，手机应用保持前台。条目详情可选择字段发往已核对的桌面端。桌面端签发 MCP 授权时可选择手机审批，90 秒内有效。手机仅能管理自己批准的授权。中继的短时密文只驻留单个服务进程，重启后未领取的消息失效。
+- **本机解锁**　首次建库或改密后在设置中启用 Face ID。生物信息发生变化后用主密码重新解锁并重新启用。
+
 ### Windows x64
 
 需要 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK：
@@ -179,7 +196,9 @@ docker compose up -d --build
 
 ```text
 proto-origin/
-├── src-tauri/   # Rust 核心、Tauri 2 桌面端、IPC 与 MCP 桥接程序
+├── crates/protoorigin-core/  # 两端共用的加密实现与 iOS C 接口
+├── ios/         # SwiftUI 原生客户端和 Xcode 测试
+├── src-tauri/   # 桌面保险库、Tauri 2 应用、IPC 与 MCP 桥接程序
 ├── ui/          # 共用静态前端（HTML、CSS、JS、模板与图标）
 ├── relay/       # Python HTTPS 密文中继服务与存储后端
 ├── deploy/      # Docker Compose 部署编排（SQLite/PostgreSQL/MySQL/MongoDB）与 ops.py

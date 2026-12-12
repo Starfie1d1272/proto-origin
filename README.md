@@ -117,6 +117,21 @@ Grant AI tools controlled, read-only access to selected secret fields without ex
 
 Both desktop platforms directly share the static frontend and unified icon set in `ui/`. Run all commands below from the repository root.
 
+### iOS development build
+
+Open [ProtoOrigin.xcodeproj](ios/ProtoOrigin.xcodeproj) on an Apple Silicon Mac with Xcode 16 or later and Rust installed. Install the device and simulator targets once.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinations
+```
+
+Select an installed iOS simulator and run **Product → Test**. For a nonstandard rustup installation, set `CARGO_HOME` and `RUSTUP_HOME` in `ios/Rust.local.xcconfig`. The Xcode build phase compiles the shared cryptography library for the selected platform.
+
+Use a new local vault to join a desktop vault without uploading existing items. To exchange offline data, export a `.pobackup` and store its matching `.pokey` separately. Restore creates a separate local vault. Pair again and export a new recovery file after restoring.
+
+Clipboard transfer and optional phone approval of MCP grants require updated clients and relay. Keep both apps unlocked and the phone app in the foreground. An approval is valid for 90 seconds. Only the approving phone can remotely manage that grant. The relay holds temporary ciphertext in memory, so use a single relay process and expect pending messages to expire on restart.
+
 ### Windows x64
 
 Requires the Rust MSVC toolchain, Visual Studio C++ Desktop Development tools, and the Windows SDK:
@@ -188,7 +203,9 @@ See [deploy/README.md](deploy/README.md) for deployment across SQLite, PostgreSQ
 
 ```text
 proto-origin/
-├── src-tauri/   # Rust core, Tauri 2 desktop app, IPC & MCP bridge binary
+├── crates/protoorigin-core/  # Shared cryptography and iOS C interface
+├── ios/         # Native SwiftUI client and Xcode tests
+├── src-tauri/   # Desktop vault, Tauri 2 app, IPC & MCP bridge binary
 ├── ui/          # Shared static frontend (HTML, CSS, JS, templates, icons)
 ├── relay/       # Python HTTPS ciphertext sync relay & storage backends
 ├── deploy/      # Docker Compose setups (SQLite/PostgreSQL/MySQL/MongoDB) & ops.py
