@@ -1,4 +1,11 @@
-use super::*;
+use anyhow::{anyhow, bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use rand::{rngs::OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+#[cfg(target_os = "ios")]
+mod ios;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{
     aead::{Aead, Payload},
@@ -7,7 +14,7 @@ use chacha20poly1305::{
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PasswordWrap {
+pub struct PasswordWrap {
     format: u32,
     memory_kib: u32,
     iterations: u32,
@@ -17,7 +24,7 @@ pub(super) struct PasswordWrap {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RecoveryWrap {
+pub struct RecoveryWrap {
     format: u32,
     body: String,
 }
@@ -71,15 +78,18 @@ fn derive(password: &str, wrap: &PasswordWrap) -> Result<Zeroizing<[u8; 32]>> {
     if salt.len() != 16 {
         bail!("密码盐长度无效");
     }
-    let params = Params::new(wrap.memory_kib, wrap.iterations, wrap.lanes, Some(32))
-        .map_err(|_| anyhow!("密码参数无效"))?;
+    derive_key(password.as_bytes(), &salt)
+}
+
+fn derive_key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let params = Params::new(65536, 3, 4, Some(32)).map_err(|_| anyhow!("密码参数无效"))?;
     let mut key = Zeroizing::new([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), &salt, key.as_mut())
+        .hash_password_into(password, salt, key.as_mut())
         .map_err(|_| anyhow!("密码派生失败"))?;
     Ok(key)
 }
-pub(super) fn wrap_password(password: &str, id: &str, key: &[u8; 32]) -> Result<PasswordWrap> {
+pub fn wrap_password(password: &str, id: &str, key: &[u8; 32]) -> Result<PasswordWrap> {
     let mut salt = [0; 16];
     OsRng.fill_bytes(&mut salt);
     let mut wrap = PasswordWrap {
@@ -93,7 +103,7 @@ pub(super) fn wrap_password(password: &str, id: &str, key: &[u8; 32]) -> Result<
     wrap.body = seal_with(&*derive(password, &wrap)?, id, "wrap/password", key)?;
     Ok(wrap)
 }
-pub(super) fn unwrap_password(
+pub fn unwrap_password(
     password: &str,
     id: &str,
     wrap: &PasswordWrap,
@@ -105,13 +115,13 @@ pub(super) fn unwrap_password(
             .map_err(|_| anyhow!("封装密钥长度无效"))?,
     ))
 }
-pub(super) fn wrap_recovery(recovery: &[u8; 32], id: &str, key: &[u8; 32]) -> Result<RecoveryWrap> {
+pub fn wrap_recovery(recovery: &[u8; 32], id: &str, key: &[u8; 32]) -> Result<RecoveryWrap> {
     Ok(RecoveryWrap {
         format: 1,
         body: seal_with(recovery, id, "wrap/recovery", key)?,
     })
 }
-pub(super) fn unwrap_recovery(
+pub fn unwrap_recovery(
     recovery: &str,
     id: &str,
     wrap: &RecoveryWrap,
