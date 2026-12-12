@@ -1327,7 +1327,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
       // 步骤 1：扫码配对或复制接入码
       const step1 = document.createElement("section");
       step1.className = "sync-add-step";
-      step1.innerHTML = `<div class="sync-add-step-head"><span class="sync-step-num">1</span><div><h3>${h(t("扫码配对或复制接入码", "Scan QR code or copy pairing code"))}</h3><p class="muted">${h(t("在 iOS 端「同步 → 配对设备」直接扫描下方二维码，或在桌面新终端「接入已有协议库」粘贴接入码。它仅含中继地址和本机公钥指纹，不含任何密钥或密码。", "Scan the QR code in iOS (Sync → Pair Device) or paste this code in Join an existing vault on desktop. It contains only the relay URL and public key fingerprint — no secrets."))}</p></div></div>`;
+      step1.innerHTML = `<div class="sync-add-step-head"><span class="sync-step-num">1</span><div><h3>${h(t("扫码配对或复制接入码", "Scan QR code or copy pairing code"))}</h3><p class="muted">${h(t("在 iOS 或 Android 端「同步 → 配对设备」直接扫描下方二维码，或在桌面新终端「接入已有协议库」粘贴接入码。它仅含中继地址和本机公钥指纹，不含任何密钥或密码。", "Scan the QR code on iOS or Android (Sync → Pair Device) or paste this code in Join an existing vault on desktop. It contains only the relay URL and public key fingerprint — no secrets."))}</p></div></div>`;
 
       if (sync.invite) {
         const panel = document.createElement("div");
@@ -1340,7 +1340,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         qrFrame.innerHTML = renderQrSvg(sync.invite, { size: 156 });
         const qrCap = document.createElement("span");
         qrCap.className = "sync-qr-caption";
-        qrCap.textContent = t("iOS 扫码配对", "Scan with iOS");
+        qrCap.textContent = t("手机扫码配对", "Scan with iOS or Android");
         qrCard.append(qrFrame, qrCap);
 
         const side = document.createElement("div");

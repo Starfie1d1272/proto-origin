@@ -90,6 +90,15 @@
 - **回收站**：在回收站右键条目可选择“恢复条目”或“彻底移除”，顶部的“清空回收站”作用于当前库的整个回收站。默认保留 30 天，可在“本机设置”输入 `1–3650` 天，或输入 `0` 一直保留。彻底移除会同步到其他设备，操作前导出的备份仍然保留当时的内容。
 - **操作日志**：“关于”显示项目简介、运行版本、平台，以及当前库在本机最近的 200 条操作。操作日志记录时间与动作，不记录条目名称或密钥值。
 
+### Android 端使用
+
+支持 Android 10 及以上版本。使用调试版 APK 时请用测试库。
+
+- **配对设备**　在「同步 → 配对设备」扫码或粘贴接入码，核对双方完整的设备指纹后再批准。配对也会上传本机条目和分类。如果只想下载已有内容，请先新建空库。
+- **发送字段与审批**　两端保持解锁，手机应用保持在前台。在条目详情中选择要发送到桌面的字段。批准新设备、批准 MCP 请求和恢复授权时，需通过强生物识别验证。
+- **恢复备份**　请分开保管 `.pobackup` 和配套的 `.pokey`。恢复时可使用原主密码，也可选择恢复凭据并设置新密码。恢复会创建独立的新库，请重新配对并导出新凭据。
+- **剪贴板**　默认在 30 秒后清理本应用复制的内容。切到其他应用后，清理可能延迟到返回时。应用进程退出后，内容可能仍留在剪贴板中。
+
 ## 连接个人中继与多设备同步
 
 - **中继地址**：自部署个人 HTTPS 中继时，请使用系统信任的 TLS 证书（在 macOS 访问局域网中继时，请在系统提示本地网络权限时选择“允许”）。
@@ -124,6 +133,19 @@ xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinati
 - **备份与恢复**　将 `.pobackup` 与配套的 `.pokey` 分开保管。恢复时选择主密码或凭据文件。使用凭据时需设置新密码。旧版 iOS `.poenc` 可以导入。恢复创建独立新库，保留原库，请重新配对并导出新库的恢复凭据。
 - **联动**　需同时更新中继和两端客户端。两端保持解锁，手机应用保持前台。条目详情可选择字段发往已核对的桌面端。桌面端签发 MCP 授权时可选择手机审批，90 秒内有效。手机仅能管理自己批准的授权。中继的短时密文只驻留单个服务进程，重启后未领取的消息失效。
 - **本机解锁**　首次建库或改密后在设置中启用 Face ID。生物信息发生变化后用主密码重新解锁并重新启用。
+
+### Android 开发构建
+
+[Android 客户端](../android/) 使用 Kotlin、Jetpack Compose 和 Rust。请安装 JDK 21、Rust 和 Android SDK 命令行工具，设置 `ANDROID_HOME`，并将 `cmdline-tools/latest/bin`、`platform-tools` 和 Cargo 所在目录加入 `PATH`。若 Rust 安装在非默认位置，还需设置 `CARGO_HOME` 和 `RUSTUP_HOME`。
+
+在仓库根目录执行以下命令。最后一条命令会将调试版 APK 安装到已连接的设备或模拟器上。
+
+```sh
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ### Windows x64
 

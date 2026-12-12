@@ -81,7 +81,7 @@ fn derive(password: &str, wrap: &PasswordWrap) -> Result<Zeroizing<[u8; 32]>> {
     derive_key(password.as_bytes(), &salt)
 }
 
-fn derive_key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+pub fn derive_key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let params = Params::new(65536, 3, 4, Some(32)).map_err(|_| anyhow!("密码参数无效"))?;
     let mut key = Zeroizing::new([0; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)

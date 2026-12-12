@@ -91,6 +91,15 @@ ProtoOrigin provides 16 structured templates across four groups:
 - **Trash**: Right-click an item in Trash to **Restore Item** or **Permanently Remove**, or use **Empty Trash** at the top for the current vault. Default retention is **30 days** (set `1–3650` days or `0` to keep indefinitely in **Local Settings**). Permanent deletions sync across devices; previously exported backups remain unaffected.
 - **Operation Log**: Open **About** to view project info, running version, platform, and the most recent **200** local operations for the current vault. Logs record timestamps and actions only—never item names or secret values.
 
+### Android
+
+ProtoOrigin supports Android 10 and later. Use a test vault with the debug APK.
+
+- **Pair a device.** In **Sync → Pair Device**, scan the QR code or paste the pairing code. Verify both devices’ full fingerprints before approving. Pairing also uploads local items and categories. Start with an empty vault if you only want to download existing records.
+- **Send a field or approve a request.** Keep both devices unlocked and the phone app in the foreground. Choose a field in the item details to send it to your desktop. Approving a device or an MCP request and resuming a grant require strong biometric authentication.
+- **Restore a backup.** Keep the `.pobackup` and its matching `.pokey` separate. Restore with the original password or use the recovery file and set a new password. The app creates a separate vault. Pair it again and export a new recovery file.
+- **Clipboard.** The app clears its copied content after 30 seconds by default. If you switch apps, cleanup may wait until you return. If the app closes, the content may remain on the clipboard.
+
 ## Multi-Device Sync (Personal Relay)
 
 ProtoOrigin syncs encrypted records over HTTPS via a personal relay server.
@@ -131,6 +140,19 @@ Select an installed iOS simulator and run **Product → Test**. For a nonstandar
 Use a new local vault to join a desktop vault without uploading existing items. To exchange offline data, export a `.pobackup` and store its matching `.pokey` separately. Restore creates a separate local vault. Pair again and export a new recovery file after restoring.
 
 Clipboard transfer and optional phone approval of MCP grants require updated clients and relay. Keep both apps unlocked and the phone app in the foreground. An approval is valid for 90 seconds. Only the approving phone can remotely manage that grant. The relay holds temporary ciphertext in memory, so use a single relay process and expect pending messages to expire on restart.
+
+### Android development build
+
+The [Android client](android/) uses Kotlin, Jetpack Compose and Rust. Install JDK 21, Rust and the Android SDK command-line tools. Set `ANDROID_HOME` and add `cmdline-tools/latest/bin`, `platform-tools` and Cargo to your `PATH`. For a nonstandard Rust installation, also set `CARGO_HOME` and `RUSTUP_HOME`.
+
+Run the following commands from the repository root. The last command installs the debug APK on a connected device or emulator.
+
+```sh
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ### Windows x64
 
