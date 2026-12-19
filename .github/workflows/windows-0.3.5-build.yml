@@ -18,7 +18,8 @@ jobs:
     env:
       SOURCE_COMMIT: 873343c8304c293be6f5c65ffb89966da2f7efaa
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      PROTOORIGIN_UPDATER_PUBKEY: ${{ vars.PROTOORIGIN_UPDATER_PUBKEY }}
+      # 固定此次 Windows 构建的公开验签密钥，与 macOS 0.3.5 一致。
+      PROTOORIGIN_UPDATER_PUBKEY: 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVDNTVGRjkzQjUwQUY4MjYKUldRbStBcTFrLzlWWEtFQ3I1NHpFTklZdTI2NUUzbFQxUy9OV3REUk9jTlJkOXJTQWJ5U2lpM3YK'
     steps:
       # 临时分支只承载工作流，检出并编译已审阅的原始提交。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,6 +31,14 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           test -z "$(git status --porcelain)"
+          python - <<'PY'
+          import hashlib
+          import os
+
+          key = os.environ["PROTOORIGIN_UPDATER_PUBKEY"].encode("ascii")
+          if hashlib.sha256(key).hexdigest() != "16cd481f094506a2abd2be8495ebdde59fdeed7457c608c4c43786e6a2fa660b":
+              raise SystemExit("Unexpected updater public key")
+          PY
           python scripts/release.py check-version v0.3.5
           rustc -vV | grep -F 'host: x86_64-pc-windows-msvc'
           cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
