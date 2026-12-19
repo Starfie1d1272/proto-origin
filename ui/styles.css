@@ -1816,6 +1816,10 @@ body.dark .cat-pill.active {
   overflow: hidden;
 }
 
+.tactical-card > div {
+  min-width: 0;
+}
+
 .tactical-card::before {
   content: "";
   position: absolute;
@@ -3325,7 +3329,7 @@ body.dark .ef-originium-code {
 }
 
 .shell:not(.rail-expanded) .dock-lock {
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
 }
 
 .auth-entry-brand-row {
