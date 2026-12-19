@@ -1,0 +1,74 @@
+name: Windows 0.3.5 build
+
+'on':
+  push:
+    branches: [codex/windows-0.3.5-build]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'hidewnd/proto-origin'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_COMMIT: 873343c8304c293be6f5c65ffb89966da2f7efaa
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+      PROTOORIGIN_UPDATER_PUBKEY: ${{ vars.PROTOORIGIN_UPDATER_PUBKEY }}
+    steps:
+      # 临时分支只承载工作流，检出并编译已审阅的原始提交。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+
+      - name: Check source and fetch locked dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test -z "$(git status --porcelain)"
+          python scripts/release.py check-version v0.3.5
+          rustc -vV | grep -F 'host: x86_64-pc-windows-msvc'
+          cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Test and build with the preinstalled MSVC toolchain
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          cargo test --frozen --release --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --lib --test windows_transport
+          python scripts/test-portable-update.py
+          pwsh -NoProfile -File scripts/build-windows.ps1
+
+      - name: Verify portable ZIP against build outputs
+        run: |
+          pwsh -NoProfile -Command 'if ((Get-Item src-tauri/target/x86_64-pc-windows-msvc/release/protoorigin.exe).VersionInfo.ProductVersion -ne "0.3.5") { throw "Unexpected product version" }'
+          python - <<'PY'
+          import hashlib
+          import zipfile
+          from pathlib import Path
+
+          package = Path("dist/ProtoOrigin-0.3.5-Windows-x64.zip")
+          release = Path("src-tauri/target/x86_64-pc-windows-msvc/release")
+          with zipfile.ZipFile(package) as archive:
+              names = ["protoorigin-mcp.exe", "protoorigin.exe"]
+              if sorted(archive.namelist()) != names:
+                  raise SystemExit("Unexpected ZIP contents")
+              for name in names:
+                  data = archive.read(name)
+                  pe = int.from_bytes(data[60:64], "little")
+                  if not data.startswith(b"MZ") or data[pe:pe + 6] != b"PE\0\0\x64\x86":
+                      raise SystemExit(f"Expected an x64 PE file: {name}")
+                  if data != (release / name).read_bytes():
+                      raise SystemExit(f"Packaged file differs from build: {name}")
+          print(hashlib.sha256(package.read_bytes()).hexdigest(), package.name)
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/ProtoOrigin-0.3.5-Windows-x64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
