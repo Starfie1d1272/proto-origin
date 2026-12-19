@@ -9,6 +9,45 @@ fn new_unlocked(root: &Path) -> Result<Engine> {
 }
 
 #[test]
+fn login_clipboard_formats_only_credentials_from_an_unlocked_active_item() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut engine = new_unlocked(root.path())?;
+    let login = engine.command(
+        "save",
+        &json!({"item":{"kind":"login","name":"示例","notes":"private","fields":[
+            {"id":"password","label":"密码","mode":"secret","value":"  fixture! "},
+            {"id":"username","label":"账号","mode":"text","value":"示例@example.test"},
+            {"id":"website","label":"站点","mode":"text","value":"https://example.test"}
+        ]}}),
+    )?;
+    let id = login["id"].as_str().unwrap();
+    engine.settings.preferences.language = "zh".into();
+    assert_eq!(
+        *engine.login_clipboard_text(id)?,
+        "账号：示例@example.test\n密码：  fixture! "
+    );
+    engine.settings.preferences.language = "en".into();
+    assert_eq!(
+        *engine.login_clipboard_text(id)?,
+        "Username: 示例@example.test\nPassword:   fixture! "
+    );
+    let token = engine.command(
+        "save",
+        &json!({"item":{"kind":"token","name":"other","fields":[
+            {"id":"token","label":"Token","mode":"secret","value":"fixture"}
+        ]}}),
+    )?;
+    assert!(engine
+        .login_clipboard_text(token["id"].as_str().unwrap())
+        .is_err());
+    engine.command("trash", &json!({"id":id,"trashed":true}))?;
+    assert!(engine.login_clipboard_text(id).is_err());
+    engine.lock()?;
+    assert!(engine.command("copy_login", &login).is_err());
+    Ok(())
+}
+
+#[test]
 fn vault_switcher_exposes_only_numbered_choices_before_and_after_unlock() -> Result<()> {
     let root = tempfile::tempdir()?;
     let empty = Engine::new(root.path().to_owned())?.status()?;

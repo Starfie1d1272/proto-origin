@@ -1,0 +1,28 @@
+name: Documentation / 文档反馈
+description: Report missing, inaccurate or confusing instructions. 反馈遗漏、错误或难以理解的说明。
+title: "[Docs] "
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [existing issues](https://github.com/hidewnd/proto-origin/issues?q=is%3Aissue) first. Never paste real credentials or private URLs. Report [vulnerabilities](https://github.com/hidewnd/proto-origin/security) privately.
+        请先搜索已有 Issue，勿粘贴真实凭据或内网地址。疑似漏洞请按安全指引私下报告。
+  - type: input
+    id: location
+    attributes:
+      label: Page and section / 文档位置
+      placeholder: "docs/README.zh-CN.md → Android 开发构建"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is unclear or missing? / 哪里有误或需要补充？
+      description: Include the affected version or platform if relevant. 如涉及特定版本或平台，请注明。
+    validations:
+      required: true
+  - type: textarea
+    id: correction
+    attributes:
+      label: Suggested wording or reference / 建议修改或参考资料

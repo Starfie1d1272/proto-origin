@@ -1,5 +1,6 @@
 package com.protoorigin.android
 
+import android.content.ClipboardManager
 import android.view.WindowManager
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -29,6 +30,16 @@ class VaultFlowTest {
         editor[1].performTextInput("synthetic")
         editor[2].performTextInput("synthetic value")
         compose.onNodeWithText("保存到本机").performClick()
+        compose.onNodeWithText("复制账号密码").performClick()
+        compose.runOnIdle {
+            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+            assertEquals("账号：synthetic\n密码：synthetic value", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+        compose.onNodeWithContentDescription("仅复制密码").performClick()
+        compose.runOnIdle {
+            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+            assertEquals("synthetic value", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }
         compose.onNodeWithText("Example").assertIsDisplayed().performClick()
         compose.onNodeWithText("synthetic value").assertDoesNotExist()
         compose.onNodeWithContentDescription("切换可见性").performClick()

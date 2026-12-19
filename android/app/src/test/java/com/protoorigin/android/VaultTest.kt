@@ -17,6 +17,19 @@ class VaultTest {
         e.copy(name = "服务端", fields = e.fields.map { it.copy(value = if (it.secret) "hiddenXYZ" else "visible") })
     }
 
+    @Test fun loginClipboardPreservesValuesAndOmitsOtherFields() {
+        val login = Entry(kind = "login", name = "Example", notes = "private", fields = listOf(
+            Field("password", "密码", "secret", "  fixture! "),
+            Field("website", "站点", "text", "https://example.test"),
+            Field("username", "账号", "text", "示例@example.test")
+        ))
+        assertEquals("账号：示例@example.test\n密码：  fixture! ", login.loginClipboardText("zh"))
+        assertEquals("Username: 示例@example.test\nPassword:   fixture! ", login.loginClipboardText("en"))
+        assertNull(login.copy(trashed = true).loginClipboardText("zh"))
+        assertNull(login.copy(fields = login.fields.drop(1)).loginClipboardText("zh"))
+        assertNull(entry.loginClipboardText("zh"))
+    }
+
     @Test fun inflightIsStableAcrossRestartsAndLaterEdits() {
         val original = Vault(entries = listOf(entry), journal = Journal(dirty = setOf(entry.id)))
         val sent = original.prepareUpload(id, key)

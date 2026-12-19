@@ -3,6 +3,24 @@ import XCTest
 @testable import ProtoOrigin
 
 final class ProtoOriginCoreTests: XCTestCase {
+    func testLoginClipboardPreservesValuesAndOmitsOtherFields() {
+        var login = VaultEntry(kind: "login", name: "Example", notes: "private", fields: [
+            VaultField(id: "password", label: "密码", mode: "secret", value: "  fixture! "),
+            VaultField(id: "website", label: "站点", mode: "text", value: "https://example.test"),
+            VaultField(id: "username", label: "账号", mode: "text", value: "示例@example.test")
+        ])
+        XCTAssertEqual(login.loginClipboardText(.zhCN), "账号：示例@example.test\n密码：  fixture! ")
+        XCTAssertEqual(login.loginClipboardText(.en), "Username: 示例@example.test\nPassword:   fixture! ")
+        login.trashed = true
+        XCTAssertNil(login.loginClipboardText(.zhCN))
+        login.trashed = false
+        login.kind = "server"
+        XCTAssertNil(login.loginClipboardText(.zhCN))
+        login.kind = "login"
+        login.fields.removeFirst()
+        XCTAssertNil(login.loginClipboardText(.zhCN))
+    }
+
     func testTOTPMatchesRFC6238SHA1Vector() {
         // RFC 6238 Test Vector: ASCII "12345678901234567890" -> Base32 "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
         // At t = 59s, SHA1 8-digit = 94287082, so 6-digit = 287082

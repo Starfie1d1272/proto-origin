@@ -165,6 +165,16 @@ void po_watch_session(NSWindow *window, void *owner, POLockCallback callback) {
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(__unused NSNotification *n){ po_clear_clipboard(); }];
 }
 
+void po_watch_session_active(void *owner, POLockCallback callback) {
+    void (^active)(NSNotification *) = ^(__unused NSNotification *n){
+        callback(owner);
+    };
+    [[NSDistributedNotificationCenter defaultCenter] addObserverForName:@"com.apple.screenIsUnlocked" object:nil queue:nil usingBlock:active];
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    [workspace addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil usingBlock:active];
+    [workspace addObserverForName:NSWorkspaceSessionDidBecomeActiveNotification object:nil queue:nil usingBlock:active];
+}
+
 bool po_system_prefers_english(void) {
     @autoreleasepool {
         NSString *lang = NSLocale.preferredLanguages.firstObject;
