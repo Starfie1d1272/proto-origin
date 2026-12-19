@@ -46,6 +46,7 @@ struct DeviceSettings {
     preferences: Preferences,
     current: Option<String>,
     auto_instances: BTreeSet<String>,
+    touch_id_instances: BTreeSet<String>,
     require_password: bool,
 }
 impl DeviceSettings {
@@ -381,6 +382,8 @@ impl Engine {
             "platform": std::env::consts::OS, "unlocked": self.vault.is_some(), "preferences": p, "notice": self.startup_notice,
             "generation": self.generation, "vault_count": vaults.len(), "current_index": current_index,
             "windows_hello": current_index.is_some_and(|i| vaults[i]["windows_hello"] == true),
+            "touch_id_available": native::touch_id_available(),
+            "touch_id_enabled": self.settings.current.as_ref().is_some_and(|i| self.settings.touch_id_instances.contains(i)),
         });
         if self.vault.is_some() {
             status["bridge_path"] = json!(mcp_bridge_path()?);
@@ -494,6 +497,131 @@ impl Engine {
         Ok(Value::Null)
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn configure_touch_id(
+        engine: &std::sync::Mutex<Engine>,
+        args: &Value,
+        verify: impl FnOnce() -> Result<()>,
+    ) -> Result<Value> {
+        let enabled = args["enabled"].as_bool().context("缺少触控 ID 设置")?;
+        let (root, id, generation, previously_enabled) = {
+            let state = engine
+                .lock()
+                .map_err(|_| anyhow::anyhow!("密钥库核心状态异常"))?;
+            let id = state
+                .vault
+                .as_ref()
+                .context("请先解锁密钥库")?
+                .instance
+                .clone();
+            (
+                state.root.clone(),
+                id.clone(),
+                state.generation,
+                state.settings.touch_id_instances.contains(&id),
+            )
+        };
+        if enabled {
+            let verified = Vault::open(&root, &id, arg(args, "password")?)?;
+            let key = Zeroizing::new(
+                <[u8; 32]>::try_from(verified.key.as_ref()).context("无效密钥长度")?,
+            );
+            drop(verified);
+            // 先实测一次 Touch ID，确认本机生物识别可用且本人批准后再写入本机硬件绑定密文。
+            verify()?;
+            native::touch_id_secret_set(&root, &id, &key)?;
+        } else {
+            native::touch_id_secret_delete(&root, &id)?;
+        }
+        let mut state = engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("密钥库核心状态异常"))?;
+        if enabled && (state.generation != generation || native::screen_locked()) {
+            drop(state);
+            if !previously_enabled {
+                let _ = native::touch_id_secret_delete(&root, &id);
+            }
+            bail!("密钥库已锁定或切换，请重新验证");
+        }
+        let mut next = state.settings.clone();
+        if enabled {
+            next.touch_id_instances.insert(id.clone());
+        } else {
+            next.touch_id_instances.remove(&id);
+        }
+        if let Err(e) = next.save(&root) {
+            drop(state);
+            if enabled && !previously_enabled {
+                let _ = native::touch_id_secret_delete(&root, &id);
+            }
+            return Err(e);
+        }
+        state.settings = next;
+        state.record_operation("touch_id");
+        Ok(Value::Null)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn begin_touch_id_unlock(
+        engine: &std::sync::Mutex<Engine>,
+        screen_locked: impl Fn() -> bool,
+    ) -> Result<(String, u64)> {
+        let state = engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("密钥库核心状态异常"))?;
+        let id = state
+            .settings
+            .current
+            .as_deref()
+            .context("TOUCH_ID_DISABLED")?;
+        if state.vault.is_some() || !state.settings.touch_id_instances.contains(id) {
+            bail!("TOUCH_ID_DISABLED");
+        }
+        if screen_locked() {
+            bail!("SCREEN_LOCKED");
+        }
+        Ok((id.to_owned(), state.generation))
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn finish_touch_id_unlock(
+        engine: &std::sync::Mutex<Engine>,
+        instance: &str,
+        generation: u64,
+        screen_locked: impl Fn() -> bool,
+    ) -> Result<Value> {
+        let mut state = engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("密钥库核心状态异常"))?;
+        if state.generation != generation || screen_locked() {
+            bail!("TOUCH_ID_SESSION_CHANGED");
+        }
+        if !state.settings.touch_id_instances.contains(instance) {
+            bail!("TOUCH_ID_DISABLED");
+        }
+        let key = native::touch_id_secret_get(&state.root, instance)
+            .ok()
+            .flatten()
+            .context("TOUCH_ID_KEY_UNAVAILABLE")?;
+        let vault = Vault::open_key(&state.root, instance, *key)
+            .context("TOUCH_ID_KEY_UNAVAILABLE")?;
+        state.activate(vault)?;
+        state.record_operation("unlock");
+        Ok(Value::Null)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn unlock_touch_id(
+        engine: &std::sync::Mutex<Engine>,
+        verify: impl FnOnce() -> Result<()>,
+        screen_locked: impl Fn() -> bool,
+    ) -> Result<Value> {
+        let (instance, generation) = Self::begin_touch_id_unlock(engine, &screen_locked)?;
+        // 系统生物识别弹窗期间允许锁屏、切库或关闭开关；过期或已撤销的会话不得解锁。
+        verify()?;
+        Self::finish_touch_id_unlock(engine, &instance, generation, &screen_locked)
+    }
+
     pub(crate) fn configure_startup(
         engine: &std::sync::Mutex<Engine>,
         args: &Value,
@@ -578,6 +706,7 @@ impl Engine {
         let remaining = Vault::catalog(&self.root)?;
         let mut next = self.settings.clone();
         next.auto_instances.remove(&instance);
+        next.touch_id_instances.remove(&instance);
         if deleting_current {
             next.current = remaining
                 .get(target_index)
@@ -594,8 +723,10 @@ impl Engine {
         }
         next.save(&self.root)?;
         self.settings = next;
-        // 清理已删实例在系统钥匙串或 DPAPI 中的启动解锁凭据与旧版同步身份。
+        // 清理已删实例在系统钥匙串/DPAPI 中的启动解锁凭据、本机指纹凭据与旧版同步身份。
         let _ = native::secret_delete(&auto_account(&instance));
+        #[cfg(target_os = "macos")]
+        let _ = native::touch_id_secret_delete(&self.root, &instance);
         let _ = native::secret_delete(&format!("sync/{instance}"));
         Ok(json!({
             "deleted_current": deleting_current,
@@ -603,6 +734,27 @@ impl Engine {
             "vault_count": remaining.len(),
         }))
     }
+    fn login_clipboard_text(&self, id: &str) -> Result<Zeroizing<String>> {
+        // 从同一份记录读取两个字段，组合后的明文只交给原生剪贴板。
+        let item = self.vault.as_ref().context("请先解锁密钥库")?.item(id)?;
+        if item.kind != "login" || item.trashed {
+            bail!("请选取未移入回收站的账号密码条目");
+        }
+        let username = item
+            .find_field_by_key("username")
+            .and_then(|field| field.value.as_deref())
+            .context("账号未填写")?;
+        let password = item
+            .find_field_by_key("password")
+            .and_then(|field| field.value.as_deref())
+            .context("密码未填写")?;
+        Ok(Zeroizing::new(if self.prefers_english() {
+            format!("Username: {username}\nPassword: {password}")
+        } else {
+            format!("账号：{username}\n密码：{password}")
+        }))
+    }
+
     pub(crate) fn command(&mut self, action: &str, args: &Value) -> Result<Value> {
         let result = match action {
             "status" => self.status(),
@@ -723,14 +875,14 @@ impl Engine {
                 }
             }
             "mcp_policy_get" | "mcp_policy_save" | "mcp_list" | "mcp_issue" | "mcp_revoke"
-            | "mcp_delete" | "mcp_prune" | "audit" | "audit_clear" => {
+            | "mcp_pause" | "mcp_resume" | "mcp_delete" | "mcp_prune" | "audit" | "audit_clear" => {
                 let result =
                     grants::command(self.vault.as_mut().context("请先解锁密钥库")?, action, args)?;
                 if action == "mcp_issue" {
                     self.fresh_token_hash =
                         Some(Sha256::digest(arg(&result, "token")?.as_bytes()).into());
                 }
-                if matches!(action, "mcp_revoke" | "mcp_delete" | "mcp_prune") {
+                if matches!(action, "mcp_revoke" | "mcp_pause" | "mcp_delete" | "mcp_prune") {
                     self.fresh_token_hash = None;
                 }
                 Ok(result)
@@ -778,6 +930,11 @@ impl Engine {
                 native::copy(&text)?;
                 Ok(Value::Null)
             }
+            "copy_login" => {
+                let text = self.login_clipboard_text(arg(args, "id")?)?;
+                native::copy(&text)?;
+                Ok(Value::Null)
+            }
             "copy" => {
                 let value = Zeroizing::new(
                     self.vault
@@ -812,6 +969,8 @@ impl Engine {
                     | "mcp_policy_save"
                     | "mcp_issue"
                     | "mcp_revoke"
+                    | "mcp_pause"
+                    | "mcp_resume"
                     | "mcp_delete"
                     | "mcp_prune"
                     | "audit_clear"

@@ -9,6 +9,7 @@ import re
 import secrets
 import sys
 import time
+import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -74,7 +75,7 @@ def fingerprint(sign_pk, box_pk):
 
 def verify(key, signature, message):
     try:
-        VerifyKey(binary(key, 'sign_pk', 32)).verify(message, binary(signature, 'signature', 64))
+        VerifyKey(key).verify(message, binary(signature, 'signature', 64))
     except BadSignatureError:
         fail(401, 'PROOF_INVALID')
 
@@ -93,6 +94,8 @@ def write_bootstrap(path):
 class Relay:
     def __init__(self, store, bootstrap=None, clock=time.time):
         self.store, self.clock = store, clock
+        self.signals = {}
+        self.signal_lock = threading.Lock()
         if bootstrap is None and store.driver != 'sqlite':
             raise ValueError('PROTOORIGIN_BOOTSTRAP_FILE is required')
         if bootstrap is not None and len(bootstrap) < 32:
@@ -122,10 +125,50 @@ class Relay:
                     return 503, {'error': 'DATABASE_UNAVAILABLE'}
             if not path.startswith('/v1/'):
                 fail(404, 'NOT_FOUND')
+            if method == 'POST' and path in ('/v1/signals', '/v1/signals/receive'):
+                # 临时联动密文只驻留当前进程，数据库回调可重试，因此在事务完成后才入队或领取。
+                actor, epoch, devices = self.store.run(
+                    lambda d: (self.auth(d, headers), d.get('meta', 'state')['epoch'],
+                               {row['id']: row for row in d.all('device') if not row['revoked']}), write=False)
+                return self.signal(actor, epoch, devices, body, path.endswith('/receive'))
             query = parse_qs(url.query, keep_blank_values=True)
             return self.store.run(lambda d: self.dispatch(d, method, path[3:], query, headers, body), write=method != 'GET')
         except ProtocolError as error:
             return error.status, error.body
+
+    def signal(self, actor, epoch, devices, b, receive):
+        now = int(self.clock())
+        thread = identifier(b['thread'], 'thread') if b.get('thread') else ''
+        if not receive:
+            recipient = identifier(b.get('recipient'), 'recipient')
+            op = identifier(b.get('id'), 'id')
+            expires = b.get('expires')
+            if recipient not in devices or recipient == actor['id']:
+                fail(404, 'DEVICE_NOT_FOUND')
+            if not isinstance(expires, int) or not now < expires <= now + 120:
+                fail(400, 'SIGNAL_EXPIRED')
+            binary(b.get('body'), 'body', limit=65536)
+            signed = '\n'.join(['protoorigin-signal-v1', epoch, actor['id'], recipient, op, thread, str(expires), b['body']])
+            verify(binary(actor['sign_pk'], 'sign_pk', 32), b.get('signature'), signed.encode('ascii'))
+        with self.signal_lock:
+            self.signals = {k: v for k, v in self.signals.items()
+                            if v['expires'] > now and v['epoch'] == epoch and v['sender'] in devices and v['recipient'] in devices}
+            if receive:
+                messages = []
+                for packet in self.signals.values():
+                    if packet['recipient'] == actor['id'] and packet['thread'] == thread and packet['body']:
+                        messages.append(packet.copy())
+                        # 只保留消息编号到过期时间，重复请求不能再次投递。
+                        packet['body'] = ''
+                return 200, messages
+            if op in self.signals:
+                fail(409, 'OP_REUSED')
+            if len(self.signals) >= 256:
+                fail(429, 'SIGNAL_QUEUE_FULL')
+            self.signals[op] = dict(id=op, sender=actor['id'], recipient=recipient, expires=expires, thread=thread,
+                                    epoch=epoch, body=b['body'], signature=b['signature'],
+                                    sign_pk=actor['sign_pk'], box_pk=actor['box_pk'])
+            return 200, {'id': op}
 
     def auth(self, d, headers):
         device_id = headers.get('x-device-id', '')
@@ -140,8 +183,7 @@ class Relay:
         return device
 
     def remembered(self, d, action, subject, b):
-        op = identifier(b.get('op'), 'op')
-        key = digest(action + '\n' + subject + '\n' + op)
+        key = digest(action + '\n' + subject + '\n' + b['op'])
         existing = d.get('operation', key)
         payload = digest(canonical(b))
         if existing:
@@ -158,6 +200,8 @@ class Relay:
         meta = d.get('meta', 'state')
         now = int(self.clock())
         action = method + ' ' + path
+        if method in ('POST', 'DELETE'):
+            op = identifier(b.get('op'), 'op')
         if path == '/bindings' and method == 'POST':
             vault = identifier(b.get('vault'), 'vault')
             device_id = identifier(b.get('device_id'), 'device_id')
@@ -166,7 +210,7 @@ class Relay:
             auth = h.get('authorization', '')
             if not auth.startswith('Bearer ') or len(auth[7:]) < 32 or len(auth) > 1024 or not auth[7:].isascii():
                 fail(401, 'AUTH_INVALID')
-            fingerprint(b.get('sign_pk'), b.get('box_pk'))
+            device_fp = fingerprint(b.get('sign_pk'), b.get('box_pk'))
             text(b.get('label'), 'label', 128)
             if meta['bound']:
                 device = self.auth(d, h)
@@ -179,7 +223,7 @@ class Relay:
             if meta['vault'] is not None and meta['vault'] != vault:
                 fail(409, 'VAULT_MISMATCH')
             key, payload, previous = self.remembered(d, action, device_id, b)
-            d.put('device', device_id, {'id': device_id, 'label': b['label'], 'sign_pk': b['sign_pk'], 'box_pk': b['box_pk'], 'fingerprint': fingerprint(b['sign_pk'], b['box_pk']), 'verifier': digest(auth[7:]), 'revoked': False})
+            d.put('device', device_id, {'id': device_id, 'label': b['label'], 'sign_pk': b['sign_pk'], 'box_pk': b['box_pk'], 'fingerprint': device_fp, 'verifier': digest(auth[7:]), 'revoked': False})
             meta.update(bound=True, vault=vault, bootstrap='')
             d.put('meta', 'state', meta)
             return self.remember(d, key, payload, {'epoch': meta['epoch'], 'vault': vault, 'reconcile': meta['seq'] > 0})
@@ -188,10 +232,10 @@ class Relay:
             if not meta['bound']:
                 fail(409, 'NOT_BOUND')
             pairing_id = identifier(b.get('id'), 'id')
-            op = identifier(b.get('op'), 'op')
-            fingerprint(b.get('sign_pk'), b.get('box_pk'))
+            sign = binary(b.get('sign_pk'), 'sign_pk', 32)
+            binary(b.get('box_pk'), 'box_pk', 32)
             text(b.get('label'), 'label', 128)
-            verify(b['sign_pk'], b.get('proof'), f"protoorigin-pair-v1\nstart\n{pairing_id}\n{op}\n{b['box_pk']}".encode('ascii'))
+            verify(sign, b.get('proof'), f"protoorigin-pair-v1\nstart\n{pairing_id}\n{op}\n{b['box_pk']}".encode('ascii'))
             key, payload, previous = self.remembered(d, action, b['sign_pk'], b)
             if previous:
                 pairing = d.get('pairing', pairing_id)
@@ -215,9 +259,8 @@ class Relay:
                 actor = self.auth(d, h)
                 subject = actor['id']
             else:
-                op = identifier(b.get('op'), 'op')
                 verb = 'claim' if suffix else 'cancel'
-                verify(pairing['sign_pk'], b.get('proof'), f"protoorigin-pair-v1\n{verb}\n{pairing['id']}\n{op}".encode('ascii'))
+                verify(binary(pairing['sign_pk'], 'sign_pk', 32), b.get('proof'), f"protoorigin-pair-v1\n{verb}\n{pairing['id']}\n{op}".encode('ascii'))
                 subject = pairing['sign_pk']
             if now >= pairing['expires_at'] or pairing['epoch'] != meta['epoch']:
                 fail(410, 'PAIRING_EXPIRED')
@@ -248,7 +291,7 @@ class Relay:
                     if b.get('fingerprint') != fingerprint(pairing['sign_pk'], pairing['box_pk']):
                         fail(409, 'FINGERPRINT_MISMATCH')
                     packet_raw = binary(b.get('packet'), 'packet')
-                    verify(actor['sign_pk'], b.get('signature'), b'protoorigin-delivery-v1\0' + packet_raw)
+                    verify(binary(actor['sign_pk'], 'sign_pk', 32), b.get('signature'), b'protoorigin-delivery-v1\0' + packet_raw)
                     try:
                         packet = json.loads(packet_raw)
                     except (ValueError, UnicodeDecodeError):
@@ -286,7 +329,7 @@ class Relay:
         if path == '/pairings' and method == 'GET':
             return 200, [{k: p[k] for k in ('id', 'label', 'sign_pk', 'box_pk', 'expires_at', 'epoch', 'vault')} for p in d.all('pairing') if p['status'] == 'pending' and now < p['expires_at'] and p['epoch'] == meta['epoch']]
         if path == '/devices' and method == 'GET':
-            return 200, [{k: p[k] for k in ('id', 'label', 'fingerprint', 'revoked')} for p in d.all('device')]
+            return 200, [{k: p[k] for k in ('id', 'label', 'fingerprint', 'revoked', 'sign_pk', 'box_pk')} for p in d.all('device')]
         if re.fullmatch('/devices/[^/]+', path) and method == 'DELETE':
             key, payload, previous = self.remembered(d, action, actor['id'], b)
             if previous:

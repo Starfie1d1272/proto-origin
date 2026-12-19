@@ -41,6 +41,7 @@ fn response(
                 "LOCKED" | "VAULT_LOCKED" => "VAULT_LOCKED",
                 "AUTH_INVALID"
                 | "AUTH_REVOKED"
+                | "AUTH_PAUSED"
                 | "AUTH_EXPIRED"
                 | "INACCESSIBLE"
                 | "UNKNOWN_TOOL"

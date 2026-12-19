@@ -4,7 +4,7 @@
 
 <p align="center"><strong>支持离线使用的 macOS 与 Windows x64 个人密钥管理器 —— 基于 Tauri 2 与 Rust 构建，提供个人中继端到端密文同步与面向 AI 客户端的字段级 MCP 桥接。</strong></p>
 
-<p align="center"><a href="#安装与部署"><img src="https://img.shields.io/badge/version-v0.3.4-blue.svg" alt="版本" /></a> <a href="#安装与部署"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="平台" /></a> <a href="#从源码构建"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="技术栈" /></a> <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="许可证" /></a></p>
+<p align="center"><a href="#安装与部署"><img src="https://img.shields.io/badge/version-v0.3.5-blue.svg" alt="版本" /></a> <a href="#安装与部署"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="平台" /></a> <a href="#从源码构建"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="技术栈" /></a> <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="许可证" /></a></p>
 
 <p align="center"><a href="../README.md">English</a> | <strong>简体中文</strong></p>
 
@@ -30,13 +30,13 @@
 
 ### macOS（通用构建）
 
-- 打开 `dist/ProtoOrigin-0.3.4-macOS-Universal.dmg`，将 **ProtoOrigin** 拖入“应用程序”，也可以直接打开 `dist/ProtoOrigin.app`。
+- 打开 `dist/ProtoOrigin-0.3.5-macOS-Universal.dmg`，将 **ProtoOrigin** 拖入“应用程序”，也可以直接打开 `dist/ProtoOrigin.app`。
 - 通用构建支持 Apple Silicon 和 Intel，最低系统版本为 `macOS 12`，采用本机 ad hoc 签名。
 - 个人库及设备设置存放在 `~/Library/Application Support/com.protoorigin.desktop/`。
 
 ### Windows x64（便携版）
 
-- 解压 `dist/ProtoOrigin-0.3.4-Windows-x64.zip` 到你有写入权限的目录。
+- 解压 `dist/ProtoOrigin-0.3.5-Windows-x64.zip` 到你有写入权限的目录。
 - 两个 EXE 保持同级，双击 `protoorigin.exe` 启动。密钥库、设备设置、本机凭据和 WebView2 数据都在 EXE 同级的 `data\` 中。
 - **升级**：升级前先退出旧版，首次启动会把旧目录 `%LOCALAPPDATA%\com.protoorigin.desktop` 的应用数据复制到新目录，同时保留旧文件。
 - **迁移**：移动安装位置时请一并移动两个 EXE 和 `data\`；跨机器恢复请使用加密备份与恢复密钥。
@@ -90,6 +90,15 @@
 - **回收站**：在回收站右键条目可选择“恢复条目”或“彻底移除”，顶部的“清空回收站”作用于当前库的整个回收站。默认保留 30 天，可在“本机设置”输入 `1–3650` 天，或输入 `0` 一直保留。彻底移除会同步到其他设备，操作前导出的备份仍然保留当时的内容。
 - **操作日志**：“关于”显示项目简介、运行版本、平台，以及当前库在本机最近的 200 条操作。操作日志记录时间与动作，不记录条目名称或密钥值。
 
+### Android 端使用
+
+支持 Android 10 及以上版本。使用调试版 APK 时请用测试库。
+
+- **配对设备**　在「同步 → 配对设备」扫码或粘贴接入码，核对双方完整的设备指纹后再批准。配对也会上传本机条目和分类。如果只想下载已有内容，请先新建空库。
+- **发送字段与审批**　两端保持解锁，手机应用保持在前台。在条目详情中选择要发送到桌面的字段。批准新设备、批准 MCP 请求和恢复授权时，需通过强生物识别验证。
+- **恢复备份**　请分开保管 `.pobackup` 和配套的 `.pokey`。恢复时可使用原主密码，也可选择恢复凭据并设置新密码。恢复会创建独立的新库，请重新配对并导出新凭据。
+- **剪贴板**　默认在 30 秒后清理本应用复制的内容。切到其他应用后，清理可能延迟到返回时。应用进程退出后，内容可能仍留在剪贴板中。
+
 ## 连接个人中继与多设备同步
 
 - **中继地址**：自部署个人 HTTPS 中继时，请使用系统信任的 TLS 证书（在 macOS 访问局域网中继时，请在系统提示本地网络权限时选择“允许”）。
@@ -107,6 +116,36 @@
 ## 从源码构建
 
 两端直接共用 `ui/` 下的静态前端与统一离线图标。以下命令均在项目根目录执行。
+
+### iOS 开发构建
+
+在 Apple Silicon Mac 上安装 Xcode 16 或更高版本及 Rust，执行以下命令安装编译目标并查看可用设备。
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinations
+```
+
+打开 [Xcode 工程](../ios/ProtoOrigin.xcodeproj)，选择已安装的 iOS 模拟器，使用「Product → Test」运行测试。若 rustup 不在默认目录，可在本机 `ios/Rust.local.xcconfig` 设置 `CARGO_HOME` 和 `RUSTUP_HOME`。Xcode 按目标平台编译共享加密库，模板与字体直接取自 `ui/`。
+
+- **分类管理**　使用分类行右侧菜单重命名或删除。删除后普通条目和回收站条目都归入默认分类。默认分类的名称仅保存在本机，留空恢复为「未分类」。
+- **配对与同步**　用手机扫描桌面接入码，在桌面核对手机完整指纹再批准。配对后会上传当前库的条目和分类。要单独接收已有桌面库，请先建空库。同一条目发生冲突时，在联动页选择本机版本、远端版本或逐字段合并。永久删除会同步至其他终端。
+- **备份与恢复**　将 `.pobackup` 与配套的 `.pokey` 分开保管。恢复时选择主密码或凭据文件。使用凭据时需设置新密码。旧版 iOS `.poenc` 可以导入。恢复创建独立新库，保留原库，请重新配对并导出新库的恢复凭据。
+- **联动**　需同时更新中继和两端客户端。两端保持解锁，手机应用保持前台。条目详情可选择字段发往已核对的桌面端。桌面端签发 MCP 授权时可选择手机审批，90 秒内有效。手机仅能管理自己批准的授权。中继的短时密文只驻留单个服务进程，重启后未领取的消息失效。
+- **本机解锁**　首次建库或改密后在设置中启用 Face ID。生物信息发生变化后用主密码重新解锁并重新启用。
+
+### Android 开发构建
+
+[Android 客户端](../android/) 使用 Kotlin、Jetpack Compose 和 Rust。请安装 JDK 21、Rust 和 Android SDK 命令行工具，设置 `ANDROID_HOME`，并将 `cmdline-tools/latest/bin`、`platform-tools` 和 Cargo 所在目录加入 `PATH`。若 Rust 安装在非默认位置，还需设置 `CARGO_HOME` 和 `RUSTUP_HOME`。
+
+在仓库根目录执行以下命令。最后一条命令会将调试版 APK 安装到已连接的设备或模拟器上。
+
+```sh
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ### Windows x64
 
@@ -179,7 +218,9 @@ docker compose up -d --build
 
 ```text
 proto-origin/
-├── src-tauri/   # Rust 核心、Tauri 2 桌面端、IPC 与 MCP 桥接程序
+├── crates/protoorigin-core/  # 两端共用的加密实现与 iOS C 接口
+├── ios/         # SwiftUI 原生客户端和 Xcode 测试
+├── src-tauri/   # 桌面保险库、Tauri 2 应用、IPC 与 MCP 桥接程序
 ├── ui/          # 共用静态前端（HTML、CSS、JS、模板与图标）
 ├── relay/       # Python HTTPS 密文中继服务与存储后端
 ├── deploy/      # Docker Compose 部署编排（SQLite/PostgreSQL/MySQL/MongoDB）与 ops.py

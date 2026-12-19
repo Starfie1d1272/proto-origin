@@ -17,8 +17,7 @@ use zeroize::Zeroizing;
 mod activity;
 #[path = "vault/backup.rs"]
 mod backup;
-#[path = "vault/crypto.rs"]
-mod crypto;
+use protoorigin_core as crypto;
 #[path = "vault/records.rs"]
 mod records;
 #[path = "vault/templates.rs"]

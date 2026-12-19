@@ -1,4 +1,6 @@
 // 该模块只持有当前连接页；导航或锁定时销毁整页并停止所有轮询，避免一次性码和已显示密值留在 DOM。
+import { renderQrSvg } from "./qr.js";
+
 let current = null;
 
 export function clearConnections() {
@@ -393,6 +395,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
     ({
       active: t("有效", "Active"),
       revoked: t("已吊销", "Revoked"),
+      paused: t("已暂停", "Paused"),
       expired: t("已过期", "Expired"),
       pending: t("待核验", "Pending"),
       rejected: t("已拒绝", "Rejected"),
@@ -1115,12 +1118,12 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
   }
 
   function openJoinModal(defaultLabel, canReconcile, { defaultReconcile = false } = {}) {
-    modal(t("接入已有协议库", "Join an existing vault"), ({ form, actions, close, dialog }) => {
+    modal(t("接入已有协议库", "Join an existing vault"), ({ form, actions, close, dialog, body }) => {
       // 向导自带表单与操作按钮，隐藏通用弹窗外层空表单并托管清理。
       form.hidden = true;
       actions.hidden = true;
       const host = document.createElement("div");
-      dialog.insertBefore(host, form);
+      body.insertBefore(host, form);
       let wizardCtl = null;
       let joined = false;
       dialog.addEventListener(
@@ -1315,18 +1318,33 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
   }
 
   function openAddTerminalModal(sync, onChanged) {
-    modal(t("添加新终端", "Add a new terminal"), ({ form, actions, dialog }) => {
+    modal(t("添加新终端", "Add a new terminal"), ({ form, actions, dialog, body: modalBody }) => {
       form.hidden = true;
       const body = document.createElement("div");
       body.className = "sync-add-modal";
-      dialog.insertBefore(body, form);
+      modalBody.insertBefore(body, form);
 
-      // 步骤 1：复制接入码
+      // 步骤 1：扫码配对或复制接入码
       const step1 = document.createElement("section");
       step1.className = "sync-add-step";
-      step1.innerHTML = `<div class="sync-add-step-head"><span class="sync-step-num">1</span><div><h3>${h(t("复制接入码到新终端", "Copy pairing code to the new terminal"))}</h3><p class="muted">${h(t("在新终端打开「接入已有协议库」并粘贴此接入码。它仅包含中继地址和本机公钥指纹，不含任何密钥或密码。", "Open Join an existing vault on the new terminal and paste this code. It contains only the relay URL and public key fingerprint — no secrets."))}</p></div></div>`;
+      step1.innerHTML = `<div class="sync-add-step-head"><span class="sync-step-num">1</span><div><h3>${h(t("扫码配对或复制接入码", "Scan QR code or copy pairing code"))}</h3><p class="muted">${h(t("在 iOS 或 Android 端「同步 → 配对设备」直接扫描下方二维码，或在桌面新终端「接入已有协议库」粘贴接入码。它仅含中继地址和本机公钥指纹，不含任何密钥或密码。", "Scan the QR code on iOS or Android (Sync → Pair Device) or paste this code in Join an existing vault on desktop. It contains only the relay URL and public key fingerprint — no secrets."))}</p></div></div>`;
 
       if (sync.invite) {
+        const panel = document.createElement("div");
+        panel.className = "sync-invite-panel";
+
+        const qrCard = document.createElement("div");
+        qrCard.className = "sync-qr-card";
+        const qrFrame = document.createElement("div");
+        qrFrame.className = "sync-qr-frame";
+        qrFrame.innerHTML = renderQrSvg(sync.invite, { size: 156 });
+        const qrCap = document.createElement("span");
+        qrCap.className = "sync-qr-caption";
+        qrCap.textContent = t("手机扫码配对", "Scan with iOS or Android");
+        qrCard.append(qrFrame, qrCap);
+
+        const side = document.createElement("div");
+        side.className = "sync-invite-side";
         const inviteRow = document.createElement("div");
         inviteRow.className = "sync-invite-box";
         const code = document.createElement("code");
@@ -1338,7 +1356,17 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         );
         copyBtn.classList.add("primary");
         inviteRow.append(code, copyBtn);
-        step1.append(inviteRow);
+
+        const sideHint = document.createElement("p");
+        sideHint.className = "muted sync-invite-hint";
+        sideHint.textContent = t(
+          "接入码（po1:）与左侧二维码内容完全一致，桌面端可直接复制粘贴。",
+          "The po1: code matches the QR code on the left for desktop copy-paste.",
+        );
+        side.append(inviteRow, sideHint);
+
+        panel.append(qrCard, side);
+        step1.append(panel);
       } else {
         message(
           step1,
@@ -2664,7 +2692,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
 
     // ─── Tab 1: 本机授权 ───
     const grantsSection = addPanel(t("本机授权", "Grants"), "grants");
-    const inactiveGrants = grants.filter((g) => g.status !== "active");
+    const inactiveGrants = grants.filter((g) => g.status === "expired" || g.status === "revoked");
     if (forwardEnabled) {
       const banner = document.createElement("p");
       banner.className = "sync-banner ok";
@@ -2769,7 +2797,12 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
       footer.append(details);
       const cardActions = document.createElement("div");
       cardActions.className = "mcp-grant-actions";
-      if (grant.status === "active") {
+      if (grant.status === "active" || grant.status === "paused") {
+        const paused = grant.status === "paused";
+        cardActions.append(button(paused ? t("恢复授权", "Resume") : t("暂停授权", "Pause"), async () => {
+          await invoke(paused ? "mcp_resume" : "mcp_pause", { id: grant.id });
+          if (alive()) await rerender({ tab: "grants" });
+        }));
         if (grant.has_token) {
           const copyCodeBtn = document.createElement("button");
           copyCodeBtn.type = "button";
@@ -3409,6 +3442,7 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         invalid: t("授权码无效", "Invalid code"),
         expired: t("已过期", "Expired"),
         revoked: t("已吊销", "Revoked"),
+      paused: t("已暂停", "Paused"),
         inaccessible: t("超出范围", "Inaccessible"),
         forward_disabled: t("转发未开启", "Forward disabled"),
         host_blocked: t("域名拦截", "Host blocked"),
@@ -3564,6 +3598,27 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
           scopeBlock.append(editor.el);
           form.append(scopeBlock);
 
+          const approval = document.createElement("select");
+          approval.className = "connection-input";
+          approval.add(new Option(t("仅在本机确认", "Confirm locally"), ""));
+          const approvalRow = document.createElement("label");
+          approvalRow.className = "connection-field";
+          approvalRow.append(t("确认方式", "Confirmation"), approval);
+          const peers = new Map();
+          approvalRow.append(button(t("选择已配对手机", "Select a paired phone"), async () => {
+            const [devices, status] = await Promise.all([invoke("devices", {}), invoke("sync_status", {})]);
+            peers.clear();
+            approval.length = 1;
+            for (const device of devices) {
+              if (device.revoked || device.id === status.device_id || !device.sign_pk) continue;
+              peers.set(device.id, device);
+              approval.add(new Option(device.label + " · " + fpShort(device.fingerprint), device.id));
+            }
+            if (!peers.size) throw new Error(t("没有可用的联动设备，请检查配对及中继版本", "No paired phone available. Check pairing and relay version."));
+            approval.selectedIndex = 1;
+          }));
+          form.append(approvalRow);
+
           // 5. 风险确认
           const acknowledge = document.createElement("label");
           acknowledge.className = "connection-check";
@@ -3597,13 +3652,26 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
                 t("请至少为一个条目类型勾选字段。", "Select fields for at least one item type."),
               );
             }
-            const grant = await invoke("mcp_issue", {
+            const request = {
               type_scope: editor.state.typeScope,
               categories: editor.state.categories,
               mode: chosenMode,
               label: labelInput.value.trim(),
               minutes: chosenMinutes,
-            });
+            };
+            const peer = peers.get(approval.value);
+            if (peer) {
+              approval.disabled = true;
+              message(form, t("请在手机「设备与联动」中核对并审批，90 秒后失效。", "Approve on your phone within 90 seconds."));
+            }
+            let grant;
+            try {
+              grant = peer
+                ? await invoke("mcp_remote_issue", { peer, grant: request })
+                : await invoke("mcp_issue", request);
+            } finally {
+              approval.disabled = false;
+            }
             if (!alive()) return;
             close();
             showIssuedTokenModal(grant);

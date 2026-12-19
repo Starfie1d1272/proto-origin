@@ -1,0 +1,401 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		976524DAEA503C159D084E4F /* ../ui/fonts/EndfieldByButan.ttf in Resources */ = {isa = PBXBuildFile; fileRef = ECCF4CDD7302EFC9ED14BD27 /* ../ui/fonts/EndfieldByButan.ttf */; };
+		D792BF7EB1918701302E16A1 /* ../ui/templates.json in Resources */ = {isa = PBXBuildFile; fileRef = 2590F3BC350F4356D938B57F /* ../ui/templates.json */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		CD3B21FD2837272301B9318B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1DDE05D15D726A9B72F2F51F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A153D1C970B67E3C01A8D459;
+			remoteInfo = ProtoOrigin;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		2590F3BC350F4356D938B57F /* ../ui/templates.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../ui/templates.json; sourceTree = "<group>"; };
+		27C107C11CA4A77DA5C76B96 /* ProtoOrigin.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ProtoOrigin.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		567C888F1BE1236BCE9C2C7C /* ProtoOriginTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ProtoOriginTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		ECCF4CDD7302EFC9ED14BD27 /* ../ui/fonts/EndfieldByButan.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = ../ui/fonts/EndfieldByButan.ttf; sourceTree = "<group>"; };
+		EE0100010001000100010005 /* Rust.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Rust.xcconfig; sourceTree = "<group>"; };
+		EE0100010001000100010006 /* ProtoOriginCore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ProtoOriginCore.h; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		EE0100010001000100010001 /* Exceptions for "ProtoOrigin" folder in "ProtoOrigin" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A153D1C970B67E3C01A8D459 /* ProtoOrigin */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		EE0100010001000100010002 /* ProtoOrigin */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				EE0100010001000100010001 /* Exceptions for "ProtoOrigin" folder in "ProtoOrigin" target */,
+			);
+			path = ProtoOrigin;
+			sourceTree = "<group>";
+		};
+		EE0100010001000100010003 /* ProtoOriginTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ProtoOriginTests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		10F4D9EB6BF74D64D864FF66 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		125A1961B8BE7857C680A5FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		00C45FD35CB0F9C5F764F070 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				27C107C11CA4A77DA5C76B96 /* ProtoOrigin.app */,
+				567C888F1BE1236BCE9C2C7C /* ProtoOriginTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		DF891E785808226D241F246E = {
+			isa = PBXGroup;
+			children = (
+				EE0100010001000100010002 /* ProtoOrigin */,
+				EE0100010001000100010003 /* ProtoOriginTests */,
+				EE0100010001000100010005 /* Rust.xcconfig */,
+				EE0100010001000100010006 /* ProtoOriginCore.h */,
+				ECCF4CDD7302EFC9ED14BD27 /* ../ui/fonts/EndfieldByButan.ttf */,
+				2590F3BC350F4356D938B57F /* ../ui/templates.json */,
+				00C45FD35CB0F9C5F764F070 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A153D1C970B67E3C01A8D459 /* ProtoOrigin */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 23746EFE221170E24101FE05 /* Build configuration list for PBXNativeTarget "ProtoOrigin" */;
+			buildPhases = (
+				EE0100010001000100010004 /* Rust core */,
+				3BE21AA1A7F68E6B16CFBBAF /* Sources */,
+				125A1961B8BE7857C680A5FB /* Frameworks */,
+				7B31409CB6560DF48B6CE345 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				EE0100010001000100010002 /* ProtoOrigin */,
+			);
+			name = ProtoOrigin;
+			productName = ProtoOrigin;
+			productReference = 27C107C11CA4A77DA5C76B96 /* ProtoOrigin.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D8AC3F9766BCD454DF85454D /* ProtoOriginTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 48751F087EE6031B0313610C /* Build configuration list for PBXNativeTarget "ProtoOriginTests" */;
+			buildPhases = (
+				E710C2A266E40CACBE861AD5 /* Sources */,
+				10F4D9EB6BF74D64D864FF66 /* Frameworks */,
+				831A91A2587303C7FA260C07 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1F80EBE7F13229A065B51DF0 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				EE0100010001000100010003 /* ProtoOriginTests */,
+			);
+			name = ProtoOriginTests;
+			productName = ProtoOriginTests;
+			productReference = 567C888F1BE1236BCE9C2C7C /* ProtoOriginTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1DDE05D15D726A9B72F2F51F /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A153D1C970B67E3C01A8D459 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					D8AC3F9766BCD454DF85454D = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = A153D1C970B67E3C01A8D459;
+					};
+				};
+			};
+			buildConfigurationList = 3D29D9F3A882C4202964FB56 /* Build configuration list for PBXProject "ProtoOrigin" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = DF891E785808226D241F246E;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 00C45FD35CB0F9C5F764F070 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A153D1C970B67E3C01A8D459 /* ProtoOrigin */,
+				D8AC3F9766BCD454DF85454D /* ProtoOriginTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		7B31409CB6560DF48B6CE345 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				976524DAEA503C159D084E4F /* ../ui/fonts/EndfieldByButan.ttf in Resources */,
+				D792BF7EB1918701302E16A1 /* ../ui/templates.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		831A91A2587303C7FA260C07 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		EE0100010001000100010004 /* Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../scripts/build-ios-core.sh",
+				"$(SRCROOT)/../crates/protoorigin-core/Cargo.toml",
+				"$(SRCROOT)/../crates/protoorigin-core/Cargo.lock",
+				"$(SRCROOT)/../crates/protoorigin-core/src/lib.rs",
+				"$(SRCROOT)/../crates/protoorigin-core/src/ios.rs",
+			);
+			name = "Rust core";
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/libprotoorigin_core.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "exec /bin/sh \"$SRCROOT/../scripts/build-ios-core.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3BE21AA1A7F68E6B16CFBBAF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E710C2A266E40CACBE861AD5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		1F80EBE7F13229A065B51DF0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A153D1C970B67E3C01A8D459 /* ProtoOrigin */;
+			targetProxy = CD3B21FD2837272301B9318B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		45A51FDE45C8C9313F9CC216 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		754064D2901B6752E802BA06 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EE0100010001000100010005 /* Rust.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = 39D3PQ226W;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ProtoOrigin/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.protoorigin.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		831F0B0E7AD0243B76867D45 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EE0100010001000100010005 /* Rust.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = 39D3PQ226W;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ProtoOrigin/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.protoorigin.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E3EBCBBFB33611052F1F254E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		E8A7D59B347239969BCF4442 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.protoorigin.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ProtoOrigin.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ProtoOrigin";
+			};
+			name = Debug;
+		};
+		FB77EFCD69769151259EA1DF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.3.5;
+				PRODUCT_BUNDLE_IDENTIFIER = com.protoorigin.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/ProtoOrigin.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ProtoOrigin";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		23746EFE221170E24101FE05 /* Build configuration list for PBXNativeTarget "ProtoOrigin" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				754064D2901B6752E802BA06 /* Debug */,
+				831F0B0E7AD0243B76867D45 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3D29D9F3A882C4202964FB56 /* Build configuration list for PBXProject "ProtoOrigin" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E3EBCBBFB33611052F1F254E /* Debug */,
+				45A51FDE45C8C9313F9CC216 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		48751F087EE6031B0313610C /* Build configuration list for PBXNativeTarget "ProtoOriginTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E8A7D59B347239969BCF4442 /* Debug */,
+				FB77EFCD69769151259EA1DF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1DDE05D15D726A9B72F2F51F /* Project object */;
+}

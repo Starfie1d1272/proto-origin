@@ -1,0 +1,6 @@
+// 非默认 rustup 目录可在同目录 Rust.local.xcconfig 内指定。
+CARGO_HOME = $(HOME)/.cargo
+RUSTUP_HOME = $(HOME)/.rustup
+#include? "Rust.local.xcconfig"
+SWIFT_OBJC_BRIDGING_HEADER = ProtoOriginCore.h
+OTHER_LDFLAGS = $(inherited) $(BUILT_PRODUCTS_DIR)/libprotoorigin_core.a

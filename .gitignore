@@ -8,8 +8,49 @@
 
 # Rust 编译、Tauri 生成文件和发布包
 /src-tauri/target/
+/crates/protoorigin-core/target/
 /src-tauri/gen/schemas/
 /dist/
+
+# Android 本机配置、构建缓存及签名
+/android/local.properties
+/android/.gradle/
+/android/.kotlin/
+/android/.idea/
+/android/.android/
+/android/**/*.iml
+/android/**/build/
+/android/**/.cxx/
+/android/**/.externalNativeBuild/
+/android/**/captures/
+/android/**/*.hprof
+/android/native/target/
+/android/**/*.apk
+/android/**/*.apk.idsig
+/android/**/*.apks
+/android/**/*.aab
+/android/app/release/output-metadata.json
+/android/**/*.jks
+/android/**/*.keystore
+/android/**/keystore.properties
+/android/**/signing.properties
+/android/**/key.properties
+
+# Xcode 用户状态、构建和导出产物
+xcuserdata/
+DerivedData/
+/ios/build/
+*.xcarchive/
+*.xcresult/
+*.dSYM/
+*.ipa
+
+# Apple 签名凭据和本机签名配置
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.local.xcconfig
 
 # Python 中继与运维脚本
 __pycache__/
@@ -33,4 +74,7 @@ venv/
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
+*.vault
+*.poenc
 *.pobackup
+*.pokey

@@ -989,6 +989,51 @@ body.dark .auth-content {
   gap: 8px;
 }
 
+.auth-entry .auth-touchid-slot {
+  width: 100%;
+  min-height: 40px;
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.auth-entry .auth-touchid-slot:hover {
+  border-color: var(--line);
+  background: rgba(127, 127, 127, 0.06);
+  color: var(--ink);
+}
+
+.auth-touchid-anchor {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.auth-touchid-anchor .auth-touchid-fallback-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.auth-touchid-slot.is-native-active .auth-touchid-fallback-icon {
+  opacity: 0;
+}
+
+.auth-touchid-slot.is-native-active {
+  color: var(--ink);
+}
+
 .auth-pod .entry-more {
   display: block;
   width: 100%;
@@ -1758,6 +1803,7 @@ body.dark .cat-pill.active {
 .tactical-card {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   gap: 12px;
   padding: 16px 16px 14px 20px;
@@ -1765,6 +1811,7 @@ body.dark .cat-pill.active {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   text-align: left;
+  line-height: 1.35;
   min-height: 122px;
   overflow: hidden;
 }
@@ -1784,7 +1831,7 @@ body.dark .cat-pill.active {
   transition: background 0.15s var(--ease);
 }
 
-.tactical-card:hover:not(:disabled) {
+.tactical-card:hover {
   background: var(--panel);
   border-color: var(--marker);
   transform: translateY(-2px);
@@ -1825,8 +1872,16 @@ body.dark .cat-pill.active {
   height: 34px;
 }
 
-.card-title {
+.card-title,
+.card-title:hover:not(:disabled),
+.card-title:active:not(:disabled) {
   display: block;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  transform: none;
   font-size: 15px;
   font-weight: 680;
   letter-spacing: -0.01em;
@@ -1834,6 +1889,29 @@ body.dark .cat-pill.active {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 标题按钮覆盖整张卡片，后面的复制按钮独立接收点击和键盘焦点。 */
+.card-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.card-copy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.card-copy .glyph {
+  width: 13px;
+  height: 13px;
 }
 
 .card-type {
@@ -1850,6 +1928,11 @@ body.dark .cat-pill.active {
   gap: 6px;
   padding-top: 8px;
   border-top: 1px dashed var(--line);
+}
+
+.card-foot:lang(en) .badge {
+  padding-inline: 5px;
+  letter-spacing: normal;
 }
 
 /* Endfield Empty State Banner (Compact & Distinct) */
@@ -2544,6 +2627,17 @@ body.dark .panel {
 
 .setting-row label {
   max-width: 65%;
+}
+
+.setting-label-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.setting-label-title .glyph {
+  width: 16px;
+  height: 16px;
 }
 
 .setting-row select,

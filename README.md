@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Offline-first personal secret manager for macOS and Windows x64 — built with Tauri 2, Rust, end-to-end encrypted relay sync, and field-level MCP access for AI clients.</strong></p>
 
-<p align="center"><a href="#installation"><img src="https://img.shields.io/badge/version-v0.3.4-blue.svg" alt="Version" /></a> <a href="#installation"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="Platform" /></a> <a href="#build-from-source"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="Stack" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License" /></a></p>
+<p align="center"><a href="#installation"><img src="https://img.shields.io/badge/version-v0.3.5-blue.svg" alt="Version" /></a> <a href="#installation"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="Platform" /></a> <a href="#build-from-source"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="Stack" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License" /></a></p>
 
 <p align="center"><strong>English</strong> | <a href="docs/README.zh-CN.md">简体中文</a></p>
 
@@ -30,13 +30,13 @@
 
 ### macOS (Universal)
 
-- Open `dist/ProtoOrigin-0.3.4-macOS-Universal.dmg` and drag **ProtoOrigin** into **Applications**, or launch `dist/ProtoOrigin.app` directly.
+- Open `dist/ProtoOrigin-0.3.5-macOS-Universal.dmg` and drag **ProtoOrigin** into **Applications**, or launch `dist/ProtoOrigin.app` directly.
 - Universal binary supporting Apple Silicon and Intel (`macOS 12+`), ad-hoc signed locally.
 - Local vaults and device settings are stored in `~/Library/Application Support/com.protoorigin.desktop/`.
 
 ### Windows x64 (Portable)
 
-- Extract `dist/ProtoOrigin-0.3.4-Windows-x64.zip` into a directory where you have write permissions.
+- Extract `dist/ProtoOrigin-0.3.5-Windows-x64.zip` into a directory where you have write permissions.
 - Keep both `.exe` files in the same directory and double-click `protoorigin.exe` to launch.
 - Vaults, device settings, local credentials, and WebView2 data are stored in a `data\` folder next to the executables.
 - **Upgrading**: Exit the previous version first. On first launch, the portable build copies existing app data from `%LOCALAPPDATA%\com.protoorigin.desktop` into `data\` while keeping the old files intact.
@@ -91,6 +91,15 @@ ProtoOrigin provides 16 structured templates across four groups:
 - **Trash**: Right-click an item in Trash to **Restore Item** or **Permanently Remove**, or use **Empty Trash** at the top for the current vault. Default retention is **30 days** (set `1–3650` days or `0` to keep indefinitely in **Local Settings**). Permanent deletions sync across devices; previously exported backups remain unaffected.
 - **Operation Log**: Open **About** to view project info, running version, platform, and the most recent **200** local operations for the current vault. Logs record timestamps and actions only—never item names or secret values.
 
+### Android
+
+ProtoOrigin supports Android 10 and later. Use a test vault with the debug APK.
+
+- **Pair a device.** In **Sync → Pair Device**, scan the QR code or paste the pairing code. Verify both devices’ full fingerprints before approving. Pairing also uploads local items and categories. Start with an empty vault if you only want to download existing records.
+- **Send a field or approve a request.** Keep both devices unlocked and the phone app in the foreground. Choose a field in the item details to send it to your desktop. Approving a device or an MCP request and resuming a grant require strong biometric authentication.
+- **Restore a backup.** Keep the `.pobackup` and its matching `.pokey` separate. Restore with the original password or use the recovery file and set a new password. The app creates a separate vault. Pair it again and export a new recovery file.
+- **Clipboard.** The app clears its copied content after 30 seconds by default. If you switch apps, cleanup may wait until you return. If the app closes, the content may remain on the clipboard.
+
 ## Multi-Device Sync (Personal Relay)
 
 ProtoOrigin syncs encrypted records over HTTPS via a personal relay server.
@@ -116,6 +125,34 @@ Grant AI tools controlled, read-only access to selected secret fields without ex
 ## Build from Source
 
 Both desktop platforms directly share the static frontend and unified icon set in `ui/`. Run all commands below from the repository root.
+
+### iOS development build
+
+Open [ProtoOrigin.xcodeproj](ios/ProtoOrigin.xcodeproj) on an Apple Silicon Mac with Xcode 16 or later and Rust installed. Install the device and simulator targets once.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinations
+```
+
+Select an installed iOS simulator and run **Product → Test**. For a nonstandard rustup installation, set `CARGO_HOME` and `RUSTUP_HOME` in `ios/Rust.local.xcconfig`. The Xcode build phase compiles the shared cryptography library for the selected platform.
+
+Use a new local vault to join a desktop vault without uploading existing items. To exchange offline data, export a `.pobackup` and store its matching `.pokey` separately. Restore creates a separate local vault. Pair again and export a new recovery file after restoring.
+
+Clipboard transfer and optional phone approval of MCP grants require updated clients and relay. Keep both apps unlocked and the phone app in the foreground. An approval is valid for 90 seconds. Only the approving phone can remotely manage that grant. The relay holds temporary ciphertext in memory, so use a single relay process and expect pending messages to expire on restart.
+
+### Android development build
+
+The [Android client](android/) uses Kotlin, Jetpack Compose and Rust. Install JDK 21, Rust and the Android SDK command-line tools. Set `ANDROID_HOME` and add `cmdline-tools/latest/bin`, `platform-tools` and Cargo to your `PATH`. For a nonstandard Rust installation, also set `CARGO_HOME` and `RUSTUP_HOME`.
+
+Run the following commands from the repository root. The last command installs the debug APK on a connected device or emulator.
+
+```sh
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
 
 ### Windows x64
 
@@ -188,7 +225,9 @@ See [deploy/README.md](deploy/README.md) for deployment across SQLite, PostgreSQ
 
 ```text
 proto-origin/
-├── src-tauri/   # Rust core, Tauri 2 desktop app, IPC & MCP bridge binary
+├── crates/protoorigin-core/  # Shared cryptography and iOS C interface
+├── ios/         # Native SwiftUI client and Xcode tests
+├── src-tauri/   # Desktop vault, Tauri 2 app, IPC & MCP bridge binary
 ├── ui/          # Shared static frontend (HTML, CSS, JS, templates, icons)
 ├── relay/       # Python HTTPS ciphertext sync relay & storage backends
 ├── deploy/      # Docker Compose setups (SQLite/PostgreSQL/MySQL/MongoDB) & ops.py
