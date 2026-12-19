@@ -617,6 +617,13 @@ pub fn run() {
                 &app.get_webview_window("main").context("主窗口未创建")?,
                 move || lock_session(&handle, &screen),
             )?;
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                native::watch_session_active(move || {
+                    let _ = handle.emit("session-active", ());
+                });
+            }
             let idle = engine.clone();
             let handle = app.handle().clone();
             thread::spawn(move || loop {

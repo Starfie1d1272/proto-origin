@@ -82,6 +82,8 @@ let touchIdEmbeddedActive = false;
 let touchIdStartInFlight = false;
 let touchIdEpoch = 0;
 let touchIdFrameRaf = 0;
+let unlockRefreshInFlight = false;
+let unlockRetryTimer = null;
 
 function canUseEmbeddedTouchId() {
   return (
@@ -125,6 +127,8 @@ function stopEmbeddedTouchId() {
     touchIdResizeObserver = null;
   }
   const shouldStop = touchIdEmbeddedActive || touchIdStartInFlight;
+  // 立即清理在途标志，防止在等待原生调用返回期间取消后永久阻塞后续 Touch ID 启动。
+  touchIdStartInFlight = false;
   setEmbeddedSlotState(false);
   if (shouldStop && window.__TAURI__) {
     invokeUpdate("touch_id_embed_stop").catch(() => {});
@@ -568,6 +572,9 @@ function resetSensitive() {
   clearTimeout(expiryTimer);
   clearTimeout(searchTimer);
   clearTimeout(toastTimer);
+  clearTimeout(unlockRetryTimer);
+  unlockRetryTimer = null;
+  stopEmbeddedTouchId();
   const toastNode = document.querySelector("#toast");
   toastNode.textContent = "";
   toastNode.style.display = "none";
@@ -599,6 +606,85 @@ function resetSensitive() {
 async function refresh() {
   status = await invoke("status");
   prefs();
+}
+
+// 锁屏/休眠期间系统生物识别可能暂不可用，唤醒或切回窗口时重新校验解锁状态与模板可用性。
+async function refreshUnlockAvailability(retryAfterWake = false) {
+  if (
+    !window.__TAURI__ ||
+    view !== "unlock" ||
+    status.unlocked ||
+    document.hidden ||
+    unlockRefreshInFlight
+  ) {
+    return;
+  }
+  const epoch = sessionEpoch;
+  const prev = status;
+  unlockRefreshInFlight = true;
+  let next;
+  try {
+    next = await invoke("status");
+  } catch {
+    return;
+  } finally {
+    unlockRefreshInFlight = false;
+  }
+  if (epoch !== sessionEpoch || view !== "unlock") return;
+  const changed =
+    Boolean(prev.unlocked) !== Boolean(next.unlocked) ||
+    prev.vault_count !== next.vault_count ||
+    prev.current_index !== next.current_index ||
+    Boolean(prev.windows_hello) !== Boolean(next.windows_hello) ||
+    (prev.preferences?.verify_start !== false) !== (next.preferences?.verify_start !== false) ||
+    Boolean(prev.touch_id_enabled) !== Boolean(next.touch_id_enabled) ||
+    Boolean(prev.touch_id_available) !== Boolean(next.touch_id_available);
+  status = next;
+  if (status.unlocked) {
+    await home();
+    return;
+  }
+  if (!status.vault_count) {
+    view = "welcome";
+    render();
+    return;
+  }
+  if (changed) {
+    const pwdInput = app.querySelector('#unlock-form input[name="password"]');
+    const draft = pwdInput?.value ?? "";
+    const selStart = pwdInput?.selectionStart ?? null;
+    const selEnd = pwdInput?.selectionEnd ?? null;
+    render();
+    if (draft) {
+      const restored = app.querySelector('#unlock-form input[name="password"]');
+      if (restored) {
+        restored.value = draft;
+        if (selStart !== null && selEnd !== null) {
+          try {
+            restored.setSelectionRange(selStart, selEnd);
+          } catch {}
+        }
+      }
+    }
+  } else if (
+    !touchIdEmbeddedActive &&
+    canUseEmbeddedTouchId() &&
+    !app.querySelector("#auth-error")?.textContent
+  ) {
+    requestAnimationFrame(() => startEmbeddedTouchId());
+  }
+  // 刚从合盖/睡眠恢复时 macOS LAContext 可能延迟就绪，补做一次有界探测。
+  if (
+    retryAfterWake &&
+    onMac() &&
+    status.touch_id_enabled &&
+    !status.touch_id_available &&
+    view === "unlock" &&
+    !document.hidden
+  ) {
+    clearTimeout(unlockRetryTimer);
+    unlockRetryTimer = setTimeout(() => refreshUnlockAvailability(false), 500);
+  }
 }
 
 async function load() {
@@ -2823,22 +2909,17 @@ async function start() {
   document.addEventListener("visibilitychange", () => {
     renderUpdates();
     if (document.hidden) stopEmbeddedTouchId();
-    else if (!touchIdEmbeddedActive && canUseEmbeddedTouchId()) {
-      requestAnimationFrame(() => startEmbeddedTouchId());
-    }
+    else refreshUnlockAvailability(false);
   });
   document.addEventListener("close", renderUpdates, true);
   window.addEventListener("focus", () => {
     renderUpdates();
-    if (
-      !touchIdEmbeddedActive &&
-      canUseEmbeddedTouchId() &&
-      !app.querySelector("#auth-error")?.textContent
-    ) {
-      requestAnimationFrame(() => startEmbeddedTouchId());
-    }
+    refreshUnlockAvailability(false);
   });
   window.addEventListener("resize", () => syncEmbeddedTouchIdFrame());
+  await window.__TAURI__.event.listen("session-active", () => {
+    refreshUnlockAvailability(true);
+  });
   await window.__TAURI__.event.listen("touch-id-unlocked", async () => {
     stopEmbeddedTouchId();
     app.querySelector("#unlock-form")?.reset();
@@ -2859,6 +2940,11 @@ async function start() {
         view = status.vault_count ? "unlock" : "welcome";
         render();
         return invoke("locked_view_ready");
+      })
+      .then(() => {
+        if (view === "unlock" && !touchIdEmbeddedActive && canUseEmbeddedTouchId()) {
+          requestAnimationFrame(() => startEmbeddedTouchId());
+        }
       })
       .catch(error);
   });

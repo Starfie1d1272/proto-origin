@@ -55,6 +55,8 @@ extern "C" {
         owner: *mut c_void,
         callback: extern "C" fn(*mut c_void),
     );
+    #[cfg(target_os = "macos")]
+    fn po_watch_session_active(owner: *mut c_void, callback: extern "C" fn(*mut c_void));
     fn po_clear_clipboard();
     #[cfg(target_os = "macos")]
     fn po_show_locked_view(window: *mut c_void);
@@ -153,6 +155,18 @@ pub fn watch_lock<F: Fn() + Send + Sync + 'static>(
         }
     }
     Ok(())
+}
+#[cfg(target_os = "macos")]
+pub fn watch_session_active<F: Fn() + Send + Sync + 'static>(on_active: F) {
+    extern "C" fn callback<F: Fn()>(owner: *mut c_void) {
+        let function = unsafe { &*owner.cast::<F>() };
+        function();
+    }
+    // 通知订阅与整个应用进程同寿命，进程退出时随系统回收。
+    let owner = Box::into_raw(Box::new(on_active));
+    unsafe {
+        po_watch_session_active(owner.cast(), callback::<F>);
+    }
 }
 pub fn relay_client(origin: &str) -> Result<Client> {
     let mut builder = Client::builder()
