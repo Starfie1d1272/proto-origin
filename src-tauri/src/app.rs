@@ -467,6 +467,7 @@ async fn dispatch(
     if matches!(
         action.as_str(),
         "copy"
+            | "copy_login"
             | "copy_token"
             | "mcp_copy_token"
             | "copy_mcp_config"

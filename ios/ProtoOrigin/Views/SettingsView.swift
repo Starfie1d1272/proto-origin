@@ -266,7 +266,8 @@ struct SettingsView: View {
                     Button {
                         showAboutSheet = true
                     } label: {
-                        dataRow(icon: .about, title: .about, rightText: "v0.3.4")
+                        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+                        dataRow(icon: .about, title: .about, rightText: "v\(version)")
                     }
                     .buttonStyle(.plain)
                 }

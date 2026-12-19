@@ -200,59 +200,86 @@ struct VaultHomeView: View {
         let tpl = viewModel.template(for: entry.templateId)
         let totp = entry.totpSecret.flatMap { TOTPGenerator.generate(secretInput: $0, now: now) }
 
-        return Button {
-            selectedEntry = entry
-        } label: {
-            HStack(spacing: 10) {
-                EndfieldIcon(templateIcon: tpl?.icon ?? "custom", size: 18, color: palette.isDark ? (totp != nil ? palette.volt : palette.accent) : palette.ink)
-                    .padding(9)
-                    .background(palette.soft)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+        let login = entry.kind == "login"
+        let english = viewModel.language == .en
+        return HStack(spacing: 10) {
+            Button {
+                selectedEntry = entry
+            } label: {
+                HStack(spacing: 10) {
+                    EndfieldIcon(templateIcon: tpl?.icon ?? "custom", size: 18, color: palette.isDark ? (totp != nil ? palette.volt : palette.accent) : palette.ink)
+                        .padding(9)
+                        .background(palette.soft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.name)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.ink)
-                        .lineLimit(1)
-                    Text("\(tpl?.localizedLabel(viewModel.language) ?? entry.templateId) · \(viewModel.payload.categoryName(entry.category))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                if let totp {
-                    Button {
-                        viewModel.clipboard.copySecret(totp.code, label: entry.name, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
-                        viewModel.showToast("已复制动态码 · \(viewModel.payload.clipboardClearSeconds)s 后自动清空")
-                    } label: {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(totp.formatted)
-                                .font(EndfieldTypography.mono(size: 15, weight: .bold))
-                                .foregroundStyle(palette.marker)
-                            Text("\(totp.remainingSeconds)s")
-                                .font(EndfieldTypography.mono(size: 10, weight: .medium))
-                                .foregroundStyle(palette.ok)
-                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.name)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(palette.ink)
+                            .lineLimit(1)
+                        Text("\(tpl?.localizedLabel(viewModel.language) ?? entry.templateId) · \(viewModel.payload.categoryName(entry.category))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(1)
                     }
-                } else if entry.templateId == "totp" {
-                    Text("种子无效").font(.caption).foregroundStyle(palette.danger)
-                } else {
+
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+
+            if let totp {
+                Button {
+                    viewModel.clipboard.copySecret(totp.code, label: entry.name, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
+                    viewModel.showToast("已复制动态码 · \(viewModel.payload.clipboardClearSeconds)s 后自动清空")
+                } label: {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(totp.formatted)
+                            .font(EndfieldTypography.mono(size: 15, weight: .bold))
+                            .foregroundStyle(palette.marker)
+                        Text("\(totp.remainingSeconds)s")
+                            .font(EndfieldTypography.mono(size: 10, weight: .medium))
+                            .foregroundStyle(palette.ok)
+                    }
+                }
+            } else if entry.templateId == "totp" {
+                Text("种子无效").font(.caption).foregroundStyle(palette.danger)
+            } else {
+                Button {
+                    let firstVal = entry.fields.first { $0.isSecret && $0.value?.isEmpty == false }?.value ?? entry.name
+                    viewModel.clipboard.copySecret(firstVal, label: entry.name, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
+                    viewModel.showToast("已复制 · \(viewModel.payload.clipboardClearSeconds)s 后自动清空")
+                } label: {
+                    EndfieldIcon(.copy, size: 16, color: palette.muted)
+                        .padding(6)
+                }
+                .accessibilityLabel(login ? (english ? "Copy password only" : "仅复制密码") : (english ? "Copy" : "复制"))
+
+                if login {
                     Button {
-                        let firstVal = entry.fields.first { $0.isSecret && $0.value?.isEmpty == false }?.value ?? entry.name
-                        viewModel.clipboard.copySecret(firstVal, label: entry.name, clearAfterSeconds: viewModel.payload.clipboardClearSeconds)
-                        viewModel.showToast("已复制 · \(viewModel.payload.clipboardClearSeconds)s 后自动清空")
+                        guard let text = entry.loginClipboardText(viewModel.language) else {
+                            viewModel.showToast(english ? "Missing username or password" : "账号或密码未填写")
+                            return
+                        }
+                        let seconds = viewModel.payload.clipboardClearSeconds
+                        viewModel.clipboard.copySecret(text, label: english ? "Username and password" : "账号密码", clearAfterSeconds: seconds)
+                        viewModel.showToast(english ? "Login copied · Clears in \(seconds)s" : "已复制账号密码 · \(seconds)s 后自动清空")
                     } label: {
-                        EndfieldIcon(.copy, size: 16, color: palette.muted)
-                            .padding(6)
+                        Text(english ? "Copy login" : "复制账号密码")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(palette.soft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                 }
             }
-            .padding(12)
-            .background(palette.panel)
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+        .buttonStyle(.plain)
+        .padding(12)
+        .background(palette.panel)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

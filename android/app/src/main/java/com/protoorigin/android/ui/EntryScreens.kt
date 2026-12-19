@@ -140,8 +140,19 @@ private fun EntryCard(vm: VaultViewModel, entry: Entry, open: () -> Unit) {
                 }
             } else if (entry.templateId == "totp") {
                 Text(tr("种子无效", "Invalid Seed"), color = p.danger, fontSize = 11.sp)
-            } else IconAction("copy", tr("复制", "Copy")) {
-                vm.copy(entry.fields.firstOrNull { it.secret && !it.value.isNullOrEmpty() }?.value ?: entry.name, entry.name)
+            } else {
+                val login = entry.kind == "login"
+                IconAction("copy", if (login) tr("仅复制密码", "Copy password only") else tr("复制", "Copy")) {
+                    vm.copy(entry.fields.firstOrNull { it.secret && !it.value.isNullOrEmpty() }?.value ?: entry.name, entry.name)
+                }
+                if (login) {
+                    val label = tr("账号密码", "Username and password")
+                    val missing = tr("账号或密码未填写", "Missing username or password")
+                    Action(tr("复制账号密码", "Copy login")) {
+                        val text = entry.loginClipboardText(vm.lang)
+                        if (text == null) vm.notifyUser(missing) else vm.copy(text, label)
+                    }
+                }
             }
         }
     }

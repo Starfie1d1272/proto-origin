@@ -1049,7 +1049,8 @@ function gridPaneMarkup() {
               : item.sync === "synced"
                 ? "ok"
                 : "";
-        return `<button type="button" class="tactical-card" data-item="${esc(item.id)}" aria-pressed="false">
+        const copyLabel = t("复制账号密码", "Copy username and password");
+        return `<div class="tactical-card" data-item="${esc(item.id)}">
           <div class="card-head">
             <span class="item-icon">${icon(template.icon)}</span>
             <span class="row" style="gap:7px">
@@ -1058,15 +1059,16 @@ function gridPaneMarkup() {
             </span>
           </div>
           <div>
-            <span class="card-title">${esc(item.name)}</span>
+            <button type="button" class="card-title">${esc(item.name)}</button>
             <span class="card-type">${esc(t(...template.label))}</span>
           </div>
           <div class="card-foot">
             <span class="expiry-state">${expiryBadge(item)}</span>
             ${state ? `<span class="badge ${item.sync === "conflict" ? "danger" : item.sync === "synced" ? "ok" : ""}">${item.sync === "synced" ? "✓" : item.sync === "pending" ? "◷" : "!"} ${state}</span>` : `<span class="badge">${t("本机加密", "LOCAL")}</span>`}
+            ${item.kind === "login" && !item.trashed ? `<button type="button" class="card-copy" data-copy-login title="${copyLabel}" aria-label="${copyLabel} · ${esc(item.name)}">${icon("copy")}${t("复制", "Copy")}</button>` : ""}
           </div>
           <span class="tactical-card-glow" aria-hidden="true"></span>
-        </button>`;
+        </div>`;
       })
       .join("")}
   </div>`;
@@ -2202,6 +2204,7 @@ function categoryModal(c) {
 app.addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
+  const itemId = b.closest("[data-item]")?.dataset.item;
   run(async () => {
     if (b.dataset.action) {
       await actions[b.dataset.action]?.();
@@ -2251,12 +2254,17 @@ app.addEventListener("click", (e) => {
         selected = null;
         render();
       });
-    } else if (b.dataset.item) {
+    } else if (b.dataset.copyLogin != null) {
+      await invoke("copy_login", { id: itemId });
+      toast(
+        t("已复制账号密码，30 秒后清除", "Username and password copied. Clears in 30 seconds."),
+      );
+    } else if (itemId) {
       await leave(async () => {
         const wasGrid = !document.querySelector("#items");
         sessionEpoch++;
         editing = null;
-        selected = await invoke("detail", { id: b.dataset.item });
+        selected = await invoke("detail", { id: itemId });
         if (wasGrid) {
           render();
         } else {

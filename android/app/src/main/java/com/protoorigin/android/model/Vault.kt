@@ -72,6 +72,14 @@ data class Entry(
         fields.mapNotNull { it.family?.id }.distinct().singleOrNull() ?: "custom" else kind
     val totpSecret: String? get() = if (templateId == "totp") fields.firstOrNull { it.role?.key == "seed" }?.value else null
 
+    fun loginClipboardText(lang: String): String? {
+        if (kind != "login" || trashed) return null
+        val username = fields.firstOrNull { it.id == "username" }?.value
+        val password = fields.firstOrNull { it.id == "password" }?.value
+        if (username.isNullOrEmpty() || password.isNullOrEmpty()) return null
+        return if (lang == "en") "Username: $username\nPassword: $password" else "账号：$username\n密码：$password"
+    }
+
     fun validate(editing: Boolean = false) {
         require(name.isNotBlank()) { "请输入条目名称" }
         require(validId(id) && (category == null || validId(category)) &&

@@ -725,6 +725,7 @@ impl Engine {
         self.settings = next;
         // 清理已删实例在系统钥匙串/DPAPI 中的启动解锁凭据、本机指纹凭据与旧版同步身份。
         let _ = native::secret_delete(&auto_account(&instance));
+        #[cfg(target_os = "macos")]
         let _ = native::touch_id_secret_delete(&self.root, &instance);
         let _ = native::secret_delete(&format!("sync/{instance}"));
         Ok(json!({
@@ -733,6 +734,27 @@ impl Engine {
             "vault_count": remaining.len(),
         }))
     }
+    fn login_clipboard_text(&self, id: &str) -> Result<Zeroizing<String>> {
+        // 从同一份记录读取两个字段，组合后的明文只交给原生剪贴板。
+        let item = self.vault.as_ref().context("请先解锁密钥库")?.item(id)?;
+        if item.kind != "login" || item.trashed {
+            bail!("请选取未移入回收站的账号密码条目");
+        }
+        let username = item
+            .find_field_by_key("username")
+            .and_then(|field| field.value.as_deref())
+            .context("账号未填写")?;
+        let password = item
+            .find_field_by_key("password")
+            .and_then(|field| field.value.as_deref())
+            .context("密码未填写")?;
+        Ok(Zeroizing::new(if self.prefers_english() {
+            format!("Username: {username}\nPassword: {password}")
+        } else {
+            format!("账号：{username}\n密码：{password}")
+        }))
+    }
+
     pub(crate) fn command(&mut self, action: &str, args: &Value) -> Result<Value> {
         let result = match action {
             "status" => self.status(),
@@ -905,6 +927,11 @@ impl Engine {
                 } else {
                     token.to_owned()
                 };
+                native::copy(&text)?;
+                Ok(Value::Null)
+            }
+            "copy_login" => {
+                let text = self.login_clipboard_text(arg(args, "id")?)?;
                 native::copy(&text)?;
                 Ok(Value::Null)
             }

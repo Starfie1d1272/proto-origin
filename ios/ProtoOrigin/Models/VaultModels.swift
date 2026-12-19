@@ -119,6 +119,13 @@ struct VaultEntry: Codable, Identifiable, Hashable {
         return fields.first { $0.role?.field.key == "seed" }?.value
     }
 
+    func loginClipboardText(_ lang: AppLanguage) -> String? {
+        guard kind == "login", !trashed,
+              let username = fields.first(where: { $0.id == "username" })?.value, !username.isEmpty,
+              let password = fields.first(where: { $0.id == "password" })?.value, !password.isEmpty else { return nil }
+        return lang == .en ? "Username: \(username)\nPassword: \(password)" : "账号：\(username)\n密码：\(password)"
+    }
+
     var deletedAt: Date? { trashed_at.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
 
     static func draft(_ template: TemplateDefinition) -> VaultEntry {
