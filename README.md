@@ -6,7 +6,7 @@
 
 <p align="center"><a href="#installation"><img src="https://img.shields.io/badge/version-v0.3.5-blue.svg" alt="Version" /></a> <a href="#installation"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="Platform" /></a> <a href="#build-from-source"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="Stack" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License" /></a></p>
 
-<p align="center"><strong>English</strong> | <a href="docs/README.zh-CN.md">简体中文</a></p>
+<p align="center"><strong>English</strong> | <a href="docs/README.zh-CN.md">简体中文</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Report a vulnerability</a></p>
 
 <p align="center"><a href="#features">Features</a> · <a href="#screenshots">Screenshots</a> · <a href="#installation">Installation</a> · <a href="#getting-started">Getting Started</a> · <a href="#multi-device-sync-personal-relay">Relay Sync</a> · <a href="#mcp-integration-ai-clients">MCP Integration</a> · <a href="#build-from-source">Build from Source</a> · <a href="#license--third-party-assets">License</a></p>
 

@@ -6,7 +6,7 @@
 
 <p align="center"><a href="#安装与部署"><img src="https://img.shields.io/badge/version-v0.3.5-blue.svg" alt="版本" /></a> <a href="#安装与部署"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="平台" /></a> <a href="#从源码构建"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="技术栈" /></a> <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="许可证" /></a></p>
 
-<p align="center"><a href="../README.md">English</a> | <strong>简体中文</strong></p>
+<p align="center"><a href="../README.md">English</a> | <strong>简体中文</strong> · <a href="../CONTRIBUTING.md">贡献指南</a> · <a href="../SECURITY.md">报告安全漏洞</a></p>
 
 <p align="center"><a href="#核心特性">核心特性</a> · <a href="#界面预览">界面预览</a> · <a href="#安装与部署">安装与部署</a> · <a href="#快速上手">快速上手</a> · <a href="#连接个人中继与多设备同步">多设备同步</a> · <a href="#从-ai-客户端按字段读取mcp">MCP 接入</a> · <a href="#从源码构建">从源码构建</a> · <a href="#许可证与第三方素材">许可证</a></p>
 
