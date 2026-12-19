@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerabilities / 安全漏洞
+    url: https://github.com/hidewnd/proto-origin/security
+    about: Follow the private reporting instructions. 请按安全指引私下报告，切勿公开漏洞细节。
+  - name: Contributing / 贡献指南
+    url: https://github.com/hidewnd/proto-origin/blob/main/CONTRIBUTING.md
+    about: Check the Issue and PR guidelines. 查看反馈示例、PR 标题格式和验证方法。

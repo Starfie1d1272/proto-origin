@@ -1,0 +1,29 @@
+name: Usage question / 使用咨询
+description: Ask about installation, configuration or usage. 咨询安装、配置或使用方法。
+title: "[Question] "
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [README](https://github.com/hidewnd/proto-origin#readme) and [existing issues](https://github.com/hidewnd/proto-origin/issues?q=is%3Aissue) first. This form is public. For vulnerabilities, follow the [security policy](https://github.com/hidewnd/proto-origin/security).
+        请先查阅[中文文档](https://github.com/hidewnd/proto-origin/blob/main/docs/README.zh-CN.md)并搜索已有 Issue。此表单公开可见，切勿填写漏洞细节。
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to do? / 想解决什么问题？
+      description: Describe your goal and where you got stuck. 请说明操作目标和遇到困难的步骤。
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment and attempts / 使用环境和已尝试的方法
+      description: Include relevant versions and redacted examples only. 可补充平台、版本和脱敏后的示例。
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check / 隐私检查
+      options:
+        - label: I excluded secrets, vaults, backups and pairing codes. 已排除密码、令牌、密钥库、备份、恢复密钥和配对码。
+          required: true
