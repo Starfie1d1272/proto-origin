@@ -59,6 +59,7 @@ impl ForwardSettings {
 }
 
 pub struct SshJob {
+    pub on_demand: bool,
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
@@ -194,7 +195,7 @@ pub fn resolve_http_target(
         let target_host = final_url
             .host_str()
             .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
-        if !target_host.eq_ignore_ascii_case(pinned_host) {
+        if final_url.scheme() != pinned.scheme() || !target_host.eq_ignore_ascii_case(pinned_host) {
             bail!("HOST_NOT_ALLOWED");
         }
         if let Some(pinned_port) = pinned.port_or_known_default() {
@@ -263,24 +264,22 @@ pub fn redact_secrets(text: &str, secrets: &[Zeroizing<String>]) -> String {
     let mut variants: Vec<String> = Vec::new();
     for secret in secrets {
         let raw = secret.as_str();
-        if raw.len() >= 4 {
+        if !raw.is_empty() {
             variants.push(raw.to_owned());
             let trimmed = raw.trim();
-            if trimmed.len() >= 4 && trimmed != raw {
+            if !trimmed.is_empty() && trimmed != raw {
                 variants.push(trimmed.to_owned());
             }
             let b64 = B64.encode(raw.as_bytes());
-            if b64.len() >= 6 {
-                variants.push(b64);
-            }
+            variants.push(b64);
             let url_enc = percent_encode_simple(raw);
-            if url_enc.len() >= 4 && url_enc != raw {
+            if url_enc != raw {
                 variants.push(url_enc);
             }
         }
     }
     // 优先替换较长密文，防止短子串破坏长密文匹配。
-    variants.sort_by(|a, b| b.len().cmp(&a.len()));
+    variants.sort_by_key(|s| std::cmp::Reverse(s.len()));
     variants.dedup();
     let mut output = text.to_owned();
     for needle in variants {
@@ -330,6 +329,10 @@ fn execute_ssh(job: SshJob) -> Result<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    // 按需审批展示的是条目中的实际目标，禁止本机 SSH 配置重写主机或复用已有连接。
+    if job.on_demand {
+        cmd.args(["-F", "none"]);
+    }
     cmd.args([
         "-T",
         "-p",
@@ -358,6 +361,8 @@ fn execute_ssh(job: SshJob) -> Result<Value> {
                 .ok_or_else(|| anyhow!("FORWARD_FAILED"))?,
             "-o",
             "IdentitiesOnly=yes",
+            "-o",
+            "PreferredAuthentications=publickey",
         ]);
         key_file = Some(temp_key);
         if let Some(passphrase) = &job.passphrase {
@@ -514,8 +519,10 @@ fn execute_http(job: HttpJob) -> Result<Value> {
     for (name, value) in resp.headers() {
         let lower = name.as_str().to_ascii_lowercase();
         // 响应中的 Set-Cookie 或回显凭据头一律脱敏处理。
-        let raw_val = value.to_str().unwrap_or("");
-        let safe_val = redact_secrets(raw_val, &job.secrets);
+        let safe_val = match lower.as_str() {
+            "set-cookie" | "authorization" | "proxy-authorization" => "[REDACTED_SECRET]".into(),
+            _ => redact_secrets(value.to_str().unwrap_or(""), &job.secrets),
+        };
         resp_headers.insert(lower, json!(safe_val));
     }
 
@@ -612,7 +619,7 @@ mod tests {
                 }
                 let body = format!("{{\"echo\":\"{auth_header}\",\"ok\":true}}");
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nSet-Cookie: fixture-session=synthetic\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -634,6 +641,7 @@ mod tests {
         }))?;
         let _ = server.join();
         assert_eq!(result["status"], 200);
+        assert!(!result.to_string().contains("fixture-session"));
         let body = result["body"].as_str().unwrap();
         assert!(body.contains("[REDACTED_SECRET]"));
         assert!(!body.contains("TEST-ISOLATED-BEARER-9999"));

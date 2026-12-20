@@ -84,10 +84,15 @@ fun SyncScreen(vm: VaultViewModel, activity: FragmentActivity) {
             sync.pending.forEach { message ->
                 Panel(border = p.marker) {
                     Text("待审批多端请求 · " + (vm.linked?.label ?: ""), color = p.marker, fontWeight = FontWeight.Bold)
-                    Text(message.payload.getValue("summary").jsonPrimitive.content)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Action("批准", Modifier.weight(1f), primary = true, enabled = !vm.busy) { sync.approve(activity, message, true) }
-                        Action("拒绝", danger = true) { sync.approve(activity, message, false) }
+                    val request = message.demand
+                    if (request != null) key(message.id) {
+                        ApprovalControls(vm, activity, message, request)
+                    } else {
+                        Text(message.payload.getValue("summary").jsonPrimitive.content)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Action("批准", Modifier.weight(1f), primary = true, enabled = !vm.busy) { sync.approve(activity, message, true) }
+                            Action("拒绝", danger = true) { sync.approve(activity, message, false) }
+                        }
                     }
                 }
             }
@@ -297,6 +302,54 @@ private fun ConflictPanel(vm: VaultViewModel, remote: Record) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Action("保留本机") { resolve(null) }
             Action("采用远端") { resolve(remote) }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalControls(vm: VaultViewModel, activity: FragmentActivity, message: SignalMessage, request: DemandApproval) {
+    val tool = request.tool
+    val limit = request.max_minutes
+    val scopes = request.scopes
+    val initial = request.cooldown
+    var duration by remember(message.id) { mutableStateOf("") }
+    var scope by remember(message.id) { mutableStateOf(scopes.first()) }
+    var cooldown by remember(message.id) { mutableIntStateOf(initial) }
+    val minutes = if (duration.isBlank()) 0 else duration.toIntOrNull() ?: -1
+    Text(request.client + " · " + tool, fontWeight = FontWeight.Bold)
+    Text(request.summary, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+    if (tool == "read_fields") Text("明文会发送给 AI，授权到期无法收回。", color = p.danger)
+    if (limit > 0) {
+        PoInput(duration, { duration = it }, "留空仅本次，最多 ${limit} 分钟")
+        if (minutes > 0) {
+            Text("同客户端所有任务共享", color = p.warn)
+            scopes.forEach { option ->
+                val label = when (option) {
+                    "exact" -> "仅相同操作"
+                    "metadata" -> "可见元数据"
+                    "fields" -> "已选字段"
+                    "method" -> "同站点同方法"
+                    "server" -> "此服务器全部命令"
+                    "site" -> "同站点全部请求"
+                    else -> option
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { scope = option }) {
+                    RadioButton(scope == option, { scope = option })
+                    Text(label)
+                }
+            }
+        }
+    }
+    Text("拒绝后冷却 · 申请到期 " + dateText(message.expires), fontSize = 12.sp, color = p.muted)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (listOf(initial) + listOf(300, 900, 3600).filter { it > initial }).forEach { seconds ->
+            FilterChip(cooldown == seconds, { cooldown = seconds }, { Text("${seconds} 秒") })
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Action("拒绝", danger = true) { vm.sync.approve(activity, message, false, cooldown = cooldown) }
+        Action("批准", Modifier.weight(1f), primary = true, enabled = !vm.busy && minutes in 0..limit) {
+            vm.sync.approve(activity, message, true, minutes, scope)
         }
     }
 }

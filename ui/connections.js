@@ -1,4 +1,6 @@
 // 该模块只持有当前连接页；导航或锁定时销毁整页并停止所有轮询，避免一次性码和已显示密值留在 DOM。
+import { renderTrustedClients } from "./trusted-clients.js";
+import { renderDemandSettings } from "./approvals.js";
 import { renderQrSvg } from "./qr.js";
 
 let current = null;
@@ -22,6 +24,12 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
   current = session;
   const { el, invoke: nativeInvoke, t, escape: esc } = ctx;
   const explanations = {
+    UNVERIFIED_CLIENT: t("无法验证程序签名。请选择已签名的客户端应用或可执行文件。", "Signature verification failed. Choose a signed client app or executable."),
+    BUILTIN_CLIENT: t("该程序已在内置客户端中，可直接恢复信任。", "This client is built in. Restore trust from the built-in list."),
+    SHARED_RUNTIME: t("无法单独识别此解释器启动的脚本，请选择专用客户端程序。", "Shared interpreters do not identify a specific script. Choose a dedicated client."),
+    CLIENT_EXISTS: t("该路径已添加。若签名已变化，请核对后移除原条目再添加。", "This path is already registered. If its signature changed, verify it and remove the old entry before adding it again."),
+    CLIENT_CHANGED: t("程序路径或签名已变化，请重新选择。", "The path or signature has changed. Select the program again."),
+    INVALID_CLIENT: t("该客户端记录不存在，请刷新。", "Client no longer exists. Refresh the list."),
     AUTH_INVALID: t(
       "终端认证无效。请通过另一台已授权终端重新配对。",
       "Terminal authentication is invalid. Pair again through another authorized terminal.",
@@ -2653,10 +2661,11 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
     const activeGrants = grants.filter((grant) => grant.status === "active");
     const configuredTypeCount = Object.keys(policy.type_scope || {}).length;
     const forwardEnabled = Boolean(policy.forward?.enabled);
+    const demandEnabled = Boolean(policy.on_demand?.enabled);
 
     const overview = section("ProtoOrigin MCP");
     overview.classList.add("mcp-overview");
-    overview.innerHTML = `<div class="mcp-service"><img src="icons/mcp.png" alt="" class="mcp-service-icon"><div><h2>ProtoOrigin MCP</h2><p class="muted">${h(t("按条目类型与字段统一授权，支持提示词临时授权码与终端内凭证隔离转发", "Unified type/field permissions with temporary prompt auth codes and credential-isolated forwarding"))}</p></div><div class="mcp-service-badges"><span class="mcp-status active">${h(t("协议库已解锁", "Vault unlocked"))}</span><span class="mcp-status ${forwardEnabled ? "active" : "inactive"}">${h(forwardEnabled ? t("安全转发已启用", "Forwarding ON") : t("直接读取", "Direct read"))}</span></div></div><dl class="mcp-metrics mcp-metrics-4"><div><dt>${h(t("有效授权", "Active grants"))}</dt><dd>${activeGrants.length}<span> / ${grants.length}</span></dd></div><div><dt>${h(t("已授权类型", "Allowed types"))}</dt><dd>${configuredTypeCount}</dd></div><div><dt>${h(t("访问模式", "Access mode"))}</dt><dd class="mcp-metric-text">${h(forwardEnabled ? t("安全转发", "Proxied") : t("直接读取", "Direct"))}</dd></div><div><dt>${h(t("本机访问", "Requests"))}</dt><dd>${audits.length}</dd></div></dl>`;
+    overview.innerHTML = `<div class="mcp-service"><img src="icons/mcp.png" alt="" class="mcp-service-icon"><div><h2>ProtoOrigin MCP</h2><p class="muted">${h(t("按条目类型与字段统一授权，支持提示词临时授权码与终端内凭证隔离转发", "Unified type/field permissions with temporary prompt auth codes and credential-isolated forwarding"))}</p></div><div class="mcp-service-badges"><span class="mcp-status active">${h(t("协议库已解锁", "Vault unlocked"))}</span><span class="mcp-status ${demandEnabled ? "active" : "inactive"}">${h(demandEnabled ? t("按需授权已启用", "On-demand ON") : t("按需授权未启用", "On-demand OFF"))}</span><span class="mcp-status ${forwardEnabled ? "active" : "inactive"}">${h(forwardEnabled ? t("安全转发已启用", "Forwarding ON") : t("直接读取", "Direct read"))}</span></div></div><dl class="mcp-metrics mcp-metrics-4"><div><dt>${h(t("有效授权", "Active grants"))}</dt><dd>${activeGrants.length}<span> / ${grants.length}</span></dd></div><div><dt>${h(t("已授权类型", "Allowed types"))}</dt><dd>${configuredTypeCount}</dd></div><div><dt>${h(t("访问模式", "Access mode"))}</dt><dd class="mcp-metric-text">${h(forwardEnabled ? t("安全转发", "Proxied") : t("直接读取", "Direct"))}</dd></div><div><dt>${h(t("本机访问", "Requests"))}</dt><dd>${audits.length}</dd></div></dl>`;
 
     const toolbar = document.createElement("div");
     toolbar.className = "mcp-toolbar";
@@ -2674,13 +2683,24 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
       for (const p of panels) p.hidden = p.dataset.tabId !== targetId;
       for (const b of tabs) b.setAttribute("aria-pressed", String(b.dataset.tabId === targetId));
     };
+    const setTabBadge = (id, count, tone = "warn") => {
+      const badge = nav.querySelector(`[data-badge="${id}"]`);
+      if (!badge) return;
+      const n = Number(count) || 0;
+      badge.textContent = String(n);
+      badge.className = `sync-tab-badge ${tone}`;
+      badge.hidden = n <= 0;
+    };
     const addPanel = (label, id) => {
       const panel = section(label);
       panel.classList.add("mcp-panel");
       panel.id = `mcp-${id}`;
       panel.dataset.tabId = id;
       panel.hidden = id !== initialTab;
-      const tab = button(label, () => activateTab(id));
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.innerHTML = `<span>${h(label)}</span><span class="sync-tab-badge warn" data-badge="${h(id)}" hidden>0</span>`;
+      tab.addEventListener("click", () => activateTab(id));
       tab.dataset.tabId = id;
       tab.setAttribute("aria-controls", panel.id);
       tab.setAttribute("aria-pressed", String(id === initialTab));
@@ -2876,6 +2896,14 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
       row.append(footer);
       grantsSection.append(row);
     }
+
+    renderDemandSettings({
+      addPanel, policy, items: vaultList.items, types: templates.map(tpl => [tpl.id, tplLabel(tpl)]),
+      categories: [...categoryNameMap], t, h, invoke, button, rerender, toast: ctx.toast,
+      trackInterval, alive, run, date, showApproval: ctx.showApproval, activateTab, setTabBadge,
+    });
+
+    renderTrustedClients({ addPanel, nav, button, modal, t, h, invoke, alive, run, toast: ctx.toast, policy, activateTab, setTabBadge });
 
     // ─── Tab 2: 类型与字段策略（统一管理） ───
     const policySection = addPanel(t("类型与字段策略", "Type & field policy"), "policy");
@@ -3096,6 +3124,21 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
             },
             { label: t("工作目录", "Working directory"), empty: true, hint: t("留空使用默认目录即可。", "Leave empty to use default.") },
           ];
+        case "deepseek_harness":
+          return [
+            { label: t("服务名称", "Server name"), value: "protoorigin", copy: true },
+            { label: t("传输方式", "Transport"), choice: ["stdio", "streamable-http"] },
+            cmdRow(t("启动命令", "Command"), t("直接粘贴完整路径，无需加引号。", "Paste the full path without quotes.")),
+            { label: t("参数", "Arguments"), empty: true },
+            { label: t("环境变量", "Environment"), empty: true },
+            {
+              label: t("工具超时（毫秒）", "Tool timeout (ms)"),
+              value: "180000",
+              optional: true,
+              copy: true,
+              hint: t("为审批等待和 SSH、HTTP 转发预留时间。", "Allow time for approval and SSH or HTTP forwarding."),
+            },
+          ];
         case "cherry":
           return [
             { label: t("名称", "Name"), value: "protoorigin", copy: true, mono: true },
@@ -3149,6 +3192,20 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         token: t(
           "无需写入静态环境变量：一次配置后，在对话提示词中直接附上 ProtoOrigin 签发的临时授权码（auth_code）即可动态访问或安全转发。",
           "No static env token required: configure once, then pass a temporary auth_code directly in your prompt.",
+        ),
+      },
+      deepseek_harness: {
+        name: "DeepSeek Harness",
+        defaultView: "file",
+        format: "YAML",
+        guiEntry: t("设置 → MCP 服务器 → 添加本地服务（stdio）", "Settings → MCP servers → Add a local server (stdio)"),
+        fileEntry: t(
+          "桌面版 ~/.dsh/profiles/desktop/cordis.patch.yml · Web 版 ~/.dsh/profiles/web/cordis.patch.yml",
+          "Desktop ~/.dsh/profiles/desktop/cordis.patch.yml · Web ~/.dsh/profiles/web/cordis.patch.yml",
+        ),
+        token: t(
+          "图形界面和 YAML 任选一种。使用文件时，将片段追加到当前配置的顶层列表，仅添加一次。自定义了 DSH_HOME 时请替换 ~/.dsh。可用 mcp__protoorigin__list_authorized_items 验证连接。",
+          "Choose either Settings or YAML. Append the snippet once to the top-level list in the active profile. Replace ~/.dsh if DSH_HOME is set. Verify with mcp__protoorigin__list_authorized_items.",
         ),
       },
       cursor: {
@@ -3242,8 +3299,8 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         <p class="mcp-token-note muted"></p>
         <div class="mcp-verify-strip">
           <span><strong>1</strong> ${h(t("保持本机 ProtoOrigin 已解锁", "Keep ProtoOrigin unlocked"))}</span>
-          <span><strong>2</strong> ${h(t("保存后客户端应识别 4 个工具", "Client discovers 4 tools"))}</span>
-          <span><strong>3</strong> ${h(t("在对话中附带 po_... 临时授权码", "Include po_... auth_code in chat"))}</span>
+          <span><strong>2</strong> ${h(t("保存后确认已识别 5 个工具", "Check that 5 tools are available"))}</span>
+          <span><strong>3</strong> ${h(t("按需审批或使用临时授权码", "Use on-demand approval or a temporary code"))}</span>
         </div>
       </div>`,
     );
@@ -3404,6 +3461,10 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
         }
       }),
     );
+    message(connect, t(
+      "启用按需授权后，可留空授权码。已配置的有效授权码优先，扩大查询范围仍需单独审批。收到 pending 表示尚未执行，请用 get_approval_status 查询。",
+      "With on-demand access, you may omit the code. Existing codes take priority. Expanded searches require approval. A pending operation has not run. Use get_approval_status."
+    )).className = "muted";
     const setupTab = nav.querySelector('[aria-controls="mcp-setup"]');
     if (initialTab === "setup") {
       selectClient(clientTabs[0]);
@@ -3437,6 +3498,11 @@ export async function renderConnections(ctx, page = "sync", opts = {}) {
     const auditResultText = (res) =>
       ({
         ok: t("成功", "OK"),
+        approved: t("已批准", "Approved"),
+        reused: t("复用授权", "Reused"),
+        denied: t("已拒绝", "Denied"),
+        cooldown: t("拒绝冷却", "Cooldown"),
+        pending: t("待审批", "Pending"),
         secret_isolated: t("密文已隔离", "Secret isolated"),
         locked: t("库已锁定", "Vault locked"),
         invalid: t("授权码无效", "Invalid code"),

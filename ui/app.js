@@ -1,3 +1,4 @@
+import { approvalPresenter } from "./approvals.js";
 import { renderConnections, clearConnections } from "./connections.js";
 import { TemplateLibrary, groups } from "./template-library.js";
 import { mountTerrains, redrawStaticTerrains, unmountTerrains } from "./terrain.js";
@@ -422,6 +423,8 @@ function modal(title, body, buttons) {
   d.showModal();
   return d;
 }
+
+const showApproval = approvalPresenter({invoke, t, esc, modal, error, unlocked: () => status.unlocked});
 
 const updates = {
   available: null,
@@ -1771,6 +1774,9 @@ async function about() {
     trash_empty: ["清空回收站", "Emptied trash"], trash_expire: ["清理超过保留期的条目", "Deleted items past retention"],
     category_save: ["保存分类", "Saved category"], category_delete: ["删除分类", "Deleted category"],
     change_password: ["修改主密码", "Changed master password"], preferences: ["更新终端设置", "Updated terminal settings"],
+    mcp_client_add: ["添加受信任客户端", "Added trusted client"],
+    mcp_client_remove: ["撤销客户端信任", "Revoked client trust"],
+    mcp_client_restore: ["恢复内置客户端信任", "Restored built-in client trust"],
     mcp_policy_save: ["更新 MCP 字段与转发策略", "Updated MCP policy"],
     mcp_pause: ["暂停 MCP 授权", "Paused MCP grant"], mcp_resume: ["恢复 MCP 授权", "Resumed MCP grant"],
     mcp_issue: ["签发 MCP 授权", "Issued MCP grant"], mcp_revoke: ["吊销 MCP 授权", "Revoked MCP grant"],
@@ -1996,6 +2002,7 @@ async function advanced(page) {
         escape: esc,
         fieldLabel: (item, field) => fieldName(field, library.forItem(item)),
         templates: library.entries,
+        showApproval,
         templateGroups: groups,
         toast: (message) => {
           if (id === renderId && epoch === sessionEpoch) toast(message);
@@ -2948,6 +2955,10 @@ async function start() {
       })
       .catch(error);
   });
+  await window.__TAURI__.event.listen("mcp-approval", () => showApproval());
+  await window.__TAURI__.event.listen("mcp-phone-unavailable", () => {
+    if (status.unlocked) toast(t("手机联动不可用，请在桌面审批", "Phone unavailable. Review on this desktop."));
+  });
   await window.__TAURI__.event.listen("continuity-copied", () => {
     toast(t("已从手机复制，30 秒后清除", "Copied from phone. Clears in 30 seconds."));
   });
@@ -2999,6 +3010,7 @@ async function start() {
   });
   await home();
   if (!status.unlocked) await invoke("locked_view_ready");
+  else await showApproval();
   updates.ready = true;
   // 后台检查可能先于页面订阅完成，从同一份后端缓存补读结果。
   try {

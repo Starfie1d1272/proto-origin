@@ -423,12 +423,17 @@ impl Vault {
         Ok(record)
     }
     pub fn item(&self, id: &str) -> Result<Item> {
+        self.item_record(id).map(|(item, _)| item)
+    }
+
+    // 同一次读取取得条目及其加密记录，供短时授权绑定本次保存的版本。
+    pub(crate) fn item_record(&self, id: &str) -> Result<(Item, String)> {
         let body: String = self
             .conn
             .query_row("SELECT body FROM records WHERE id=?1", [id], |r| r.get(0))
             .context("条目不存在")?;
         match self.decode(id, &body)? {
-            Record::Item(item) => Ok(item),
+            Record::Item(item) => Ok((item, body)),
             _ => bail!("条目不存在"),
         }
     }

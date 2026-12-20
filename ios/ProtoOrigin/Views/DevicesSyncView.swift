@@ -181,7 +181,7 @@ struct DevicesSyncView: View {
                         Button("撤销", role: .destructive) { Task { await viewModel.manageGrant(grant, action: .revoke) } }
                     }
                 }
-                // 待审批多端请求（简明 批准 / 拒绝）
+                // 手动授权码沿用原确认流程，按需请求的选择按申请编号隔离。
                 ForEach(viewModel.pendingApprovals) { req in
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
@@ -196,31 +196,35 @@ struct DevicesSyncView: View {
                                 .foregroundStyle(palette.muted)
                         }
 
-                        Text(req.summary)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(palette.ink)
+                        if let demand = req.demand {
+                            DemandApprovalControls(viewModel: viewModel, req: req, demand: demand)
+                        } else {
+                            Text(req.summary)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(palette.ink)
 
-                        HStack(spacing: 8) {
-                            Button {
-                                Task { await viewModel.resolveApproval(req, approved: true) }
-                            } label: {
-                                LocalizedLabel(.approve, lang: viewModel.language, size: 12, weight: .bold)
-                                    .foregroundStyle(palette.onAccent)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(palette.accent)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { await viewModel.resolveApproval(req, approved: true) }
+                                } label: {
+                                    LocalizedLabel(.approve, lang: viewModel.language, size: 12, weight: .bold)
+                                        .foregroundStyle(palette.onAccent)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(palette.accent)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
 
-                            Button {
-                                Task { await viewModel.resolveApproval(req, approved: false) }
-                            } label: {
-                                LocalizedLabel(.deny, lang: viewModel.language, size: 12, weight: .medium)
-                                    .foregroundStyle(palette.danger)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                    .background(palette.dangerBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                Button {
+                                    Task { await viewModel.resolveApproval(req, approved: false) }
+                                } label: {
+                                    LocalizedLabel(.deny, lang: viewModel.language, size: 12, weight: .medium)
+                                        .foregroundStyle(palette.danger)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 8)
+                                        .background(palette.dangerBg)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
                             }
                         }
                     }
@@ -358,5 +362,53 @@ struct DevicesSyncView: View {
                 Text("中继主机 \(cert.host) 使用了未在系统受信任根列表内的自签名证书。\n\nSHA-256 指纹：\n\(RelaySyncService.formatFingerprintBlocks(cert.sha256))\n\n确认这是你部署的个人中继后可钉扎信任。")
             }
         }
+    }
+}
+
+private struct DemandApprovalControls: View {
+    let viewModel: VaultViewModel
+    let req: PendingApproval
+    let demand: DemandApproval
+    @State private var minutes = 0
+    @State private var scope = ""
+    @State private var cooldown = 0
+
+    var body: some View {
+        let labels = ["exact": "仅相同操作", "fields": "已选字段", "metadata": "可见元数据",
+                      "server": "此服务器全部命令", "method": "同站点同方法", "site": "同站点全部请求"]
+        Text(demand.client + " · " + demand.tool).font(.subheadline.bold())
+        Text(verbatim: demand.summary).font(.system(.footnote, design: .monospaced))
+            .fixedSize(horizontal: false, vertical: true)
+        if demand.tool == "read_fields" {
+            Text("明文会发送给 AI，授权到期无法收回。").foregroundStyle(.red)
+        }
+        if demand.max_minutes > 0 {
+            Picker("授权时长", selection: $minutes) {
+                Text("仅本次").tag(0)
+                ForEach(1...demand.max_minutes, id: \.self) { value in Text("\(value) 分钟").tag(value) }
+            }
+            if minutes > 0 {
+                Picker("同客户端所有任务共享", selection: $scope) {
+                    ForEach(demand.scopes, id: \.self) { key in Text(labels[key] ?? key).tag(key) }
+                }
+            }
+        }
+        Picker("拒绝后冷却", selection: $cooldown) {
+            Text("\(demand.cooldown) 秒").tag(0)
+            ForEach([300, 900, 3600].filter { $0 > demand.cooldown }, id: \.self) { value in
+                Text("\(value / 60) 分钟").tag(value)
+            }
+        }
+        HStack {
+            Button("拒绝", role: .destructive) {
+                Task { await viewModel.resolveApproval(req, approved: false, cooldown: cooldown == 0 ? nil : cooldown) }
+            }
+            Spacer()
+            Text(Date(timeIntervalSince1970: TimeInterval(req.expires)), style: .timer).font(.caption.monospacedDigit())
+            Button("批准") {
+                Task { await viewModel.resolveApproval(req, approved: true, minutes: minutes, scope: scope) }
+            }.buttonStyle(.borderedProminent)
+        }
+        .onAppear { scope = demand.scopes.first ?? "exact" }
     }
 }

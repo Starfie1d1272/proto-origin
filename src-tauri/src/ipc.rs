@@ -10,12 +10,36 @@ mod transport;
 #[cfg(windows)]
 #[path = "ipc/windows.rs"]
 mod transport;
-pub use transport::{request, serve, socket_path, IpcServer};
+pub use transport::{request, serve_with_peer, socket_path, IpcServer};
+
+#[derive(Clone, Copy)]
+pub struct LocalPeer {
+    pub pid: u32,
+    #[cfg(windows)]
+    pub stdio_owner: u32,
+}
+
+pub fn serve(
+    path: std::path::PathBuf,
+    callback: impl Fn(&str, &str, &Value) -> Result<Value> + Send + Sync + 'static,
+) -> Result<IpcServer> {
+    serve_with_peer(path, move |_, token, tool, args| {
+        callback(token, tool, args)
+    })
+}
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
 fn encode_request(token: &str, tool: &str, args: &Value) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(&json!({"token":token,"tool":tool,"args":args}))?;
+    let request = json!({"token":token,"tool":tool,"args":args});
+    #[cfg(windows)]
+    let request = {
+        let mut request = request;
+        // 此字段由桥接程序从自己的标准流取得，工具参数不能覆盖。
+        request["stdio_owner"] = json!(transport::stdio_owner());
+        request
+    };
+    let mut bytes = serde_json::to_vec(&request)?;
     if bytes.len() >= MAX_FRAME {
         bail!("REQUEST_TOO_LARGE");
     }
@@ -45,6 +69,11 @@ fn response(
                 | "AUTH_EXPIRED"
                 | "INACCESSIBLE"
                 | "UNKNOWN_TOOL"
+                | "APPROVAL_DENIED"
+                | "APPROVAL_EXPIRED"
+                | "APPROVAL_USED"
+                | "APPROVAL_CANCELLED"
+                | "APPROVAL_COOLDOWN"
                 | "SECRET_ISOLATED"
                 | "FORWARD_DISABLED"
                 | "PROTOCOL_DISABLED"

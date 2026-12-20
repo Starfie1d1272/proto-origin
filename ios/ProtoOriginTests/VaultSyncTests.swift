@@ -10,6 +10,20 @@ final class VaultSyncTests: XCTestCase {
         try RelayRemoteRecord(id: record.id, version: version, body: record.seal(vault: vault, key: key), source: "peer")
     }
 
+    func testDemandApprovalBindsScopeAndTime() throws {
+        let data = Data(#"{"client":"Codex","tool":"forward_http","summary":"GET /issues","scopes":["exact","method"],"max_minutes":15,"cooldown":60}"#.utf8)
+        let request = try JSONDecoder().decode(DemandApproval.self, from: data)
+        let reply = try request.decision(approved: true, minutes: 5, scope: "method", denialSeconds: nil)
+        XCTAssertEqual(reply["kind"] as? String, "approval_decision")
+        XCTAssertEqual(reply["scope"] as? String, "method")
+        XCTAssertEqual(reply["minutes"] as? Int, 5)
+        let denied = try request.decision(approved: false, minutes: 0, scope: "exact", denialSeconds: 300)
+        XCTAssertEqual(denied["scope"] as? String, "once")
+        XCTAssertEqual(denied["cooldown"] as? Int, 300)
+        XCTAssertThrowsError(try request.decision(approved: true, minutes: 16, scope: "exact", denialSeconds: nil))
+        XCTAssertThrowsError(try request.decision(approved: true, minutes: 5, scope: "site", denialSeconds: nil))
+    }
+
     func testAllTemplateRolesAndFieldsSurviveInterchange() throws {
         for template in TemplateDefinition.catalog {
             var entry = VaultEntry.draft(template)

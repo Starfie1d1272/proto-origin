@@ -195,3 +195,98 @@ pub fn show_locked_view(_window: &tauri::WebviewWindow) -> Result<()> {
     };
     Ok(())
 }
+
+// peer 为 None 仅用于设置页静态检查。IPC 不能通过缺少 PID 来退回文件检查。
+pub(crate) fn mcp_identity(
+    peer: Option<crate::ipc::LocalPeer>,
+    path: &std::path::Path,
+) -> Option<crate::grants::clients::Identity> {
+    use crate::grants::clients::Identity;
+    if peer.is_some_and(|p| p.pid == 0) {
+        return None;
+    }
+    let pid = peer.map_or(0, |p| p.pid);
+    #[cfg(target_os = "macos")]
+    let (exe, identifier, signer) = {
+        use std::ffi::{CStr, CString};
+        extern "C" {
+            fn po_mcp_identity(
+                pid: u32,
+                path: *const libc::c_char,
+                exe: *mut libc::c_char,
+                identifier: *mut libc::c_char,
+                team: *mut libc::c_char,
+            ) -> bool;
+        }
+        let path = CString::new(path.to_str()?).ok()?;
+        let (mut exe, mut identifier, mut team) = ([0; 4096], [0; 1024], [0; 256]);
+        unsafe {
+            if !po_mcp_identity(
+                pid,
+                path.as_ptr(),
+                exe.as_mut_ptr(),
+                identifier.as_mut_ptr(),
+                team.as_mut_ptr(),
+            ) {
+                return None;
+            }
+            (
+                CStr::from_ptr(exe.as_ptr()).to_str().ok()?.to_owned(),
+                CStr::from_ptr(identifier.as_ptr())
+                    .to_str()
+                    .ok()?
+                    .to_owned(),
+                CStr::from_ptr(team.as_ptr()).to_str().ok()?.to_owned(),
+            )
+        }
+    };
+    #[cfg(windows)]
+    let (exe, identifier, signer) = {
+        extern "C" {
+            fn po_mcp_identity(
+                pid: u32,
+                owner: u32,
+                path: *const u16,
+                exe: *mut u16,
+                publisher: *mut u16,
+                fingerprint: *mut u8,
+            ) -> bool;
+        }
+        let path = crate::paths::wide(path).ok()?;
+        let (mut exe, mut publisher, mut fingerprint) = (vec![0; 32768], [0; 256], [0; 32]);
+        if !unsafe {
+            po_mcp_identity(
+                pid,
+                peer.map_or(0, |p| p.stdio_owner),
+                path.as_ptr(),
+                exe.as_mut_ptr(),
+                publisher.as_mut_ptr(),
+                fingerprint.as_mut_ptr(),
+            )
+        } {
+            return None;
+        }
+        let string =
+            |buf: &[u16]| String::from_utf16(&buf[..buf.iter().position(|c| *c == 0)?]).ok();
+        (string(&exe)?, hex::encode(fingerprint), string(&publisher)?)
+    };
+    let exe = std::path::Path::new(&exe).canonicalize().ok()?;
+    if !exe.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if exe.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    let path = exe.to_str()?;
+    #[cfg(windows)]
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    Some(Identity {
+        path: path.to_owned(),
+        identifier,
+        signer,
+    })
+}

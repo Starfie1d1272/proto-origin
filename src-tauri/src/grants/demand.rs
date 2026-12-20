@@ -1,0 +1,909 @@
+//! 按需策略随库加密保存，审批与短时权限只属于当前桌面进程。
+use super::*;
+use anyhow::{ensure, Context};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    pub enabled: bool,
+    pub ask_metadata: bool,
+    pub supplement: bool,
+    pub restore_after_unlock: bool,
+    pub exclude_types: BTreeSet<String>,
+    pub exclude_categories: BTreeSet<String>,
+    pub exclude_items: BTreeSet<String>,
+    pub hidden: BTreeSet<String>,
+    pub metadata_minutes: u32,
+    pub read_minutes: u32,
+    pub ssh_minutes: u32,
+    pub http_minutes: u32,
+    pub ssh_all: bool,
+    pub http_scope: String,
+    pub wait_seconds: u32,
+    pub expires_seconds: u32,
+    pub cooldown_seconds: u32,
+    pub phone: Option<Value>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ask_metadata: false,
+            supplement: false,
+            restore_after_unlock: false,
+            exclude_types: BTreeSet::new(),
+            exclude_categories: BTreeSet::new(),
+            exclude_items: BTreeSet::new(),
+            hidden: BTreeSet::from(["notes".to_string()]),
+            metadata_minutes: 15,
+            read_minutes: 0,
+            ssh_minutes: 15,
+            http_minutes: 15,
+            ssh_all: true,
+            http_scope: "method".into(),
+            wait_seconds: 15,
+            expires_seconds: 90,
+            cooldown_seconds: 60,
+            phone: None,
+        }
+    }
+}
+
+impl Policy {
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=30).contains(&self.wait_seconds)
+                && (10..=120).contains(&self.expires_seconds)
+                && self.wait_seconds < self.expires_seconds
+                && (1..=3600).contains(&self.cooldown_seconds),
+            "同步等待须为 1–30 秒且短于总有效期（10–120 秒），冷却须为 1–3600 秒"
+        );
+        ensure!(
+            self.metadata_minutes <= 60
+                && self.read_minutes <= 15
+                && self.ssh_minutes <= 60
+                && self.http_minutes <= 60
+                && matches!(self.http_scope.as_str(), "exact" | "method" | "site"),
+            "授权范围或时间上限无效"
+        );
+        if let Some(peer) = &self.phone {
+            ensure!(
+                ["id", "box_pk", "sign_pk"]
+                    .iter()
+                    .all(|key| peer[key].as_str().is_some_and(|s| !s.is_empty())),
+                "请选择已绑定的审批设备"
+            );
+        }
+        Ok(())
+    }
+
+    fn available(&self, item: &Item, now: i64) -> bool {
+        item.available(now)
+            && !self.exclude_types.contains(item.template_id())
+            && !self.exclude_items.contains(&item.id)
+            && !self
+                .exclude_categories
+                .contains(item.category.as_deref().unwrap_or("uncategorized"))
+    }
+
+    pub(super) fn fields(&self, item: &Item) -> Option<Vec<(String, bool)>> {
+        if !self.available(item, crate::vault::now()) {
+            return None;
+        }
+        let mut keys = COMMON_FIELD_KEYS
+            .iter()
+            .filter(|k| !self.hidden.contains(**k))
+            .map(|k| (k.to_string(), false))
+            .collect::<Vec<_>>();
+        for f in &item.fields {
+            let key = item.canonical_field_key(f).unwrap_or(&f.id);
+            if !self.hidden.contains(key) && !self.hidden.contains(&f.id) {
+                keys.push((key.to_owned(), secret_field(item, f)));
+            }
+        }
+        Some(keys)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Client(&'static str),
+    Custom { id: String, label: String },
+    Unknown(u32),
+}
+
+impl Source {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Client(name) => name,
+            Self::Custom { label, .. } => label,
+            Self::Unknown(_) => "来源未确认 / Unverified",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    source: Source,
+    tool: &'static str,
+    item: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Operation {
+    target: Target,
+    // 保存请求和条目版本的摘要，等待期间不保留解密后的执行任务。
+    manual_id: String,
+    binding: String,
+    exact: String,
+    fields: BTreeSet<String>,
+    method: String,
+    key_item: Option<String>,
+}
+
+#[derive(Clone)]
+struct Permit {
+    id: String,
+    operation: Operation,
+    scope: String,
+    expires: i64,
+    device: String,
+}
+
+impl Permit {
+    fn covers(&self, op: &Operation) -> bool {
+        let old = &self.operation;
+        old.target == op.target
+            && old.manual_id == op.manual_id
+            && old.binding == op.binding
+            && match self.scope.as_str() {
+                "server" | "site" | "metadata" => true,
+                "method" => old.method == op.method,
+                "fields" => op.fields.is_subset(&old.fields),
+                _ => old.exact == op.exact,
+            }
+    }
+}
+
+struct Request {
+    operation: Operation,
+    phone: Option<String>,
+    view: Value,
+    expires: i64,
+    state: State,
+}
+
+#[derive(PartialEq, Eq)]
+enum State {
+    Waiting,
+    Approved,
+    Denied,
+    Used,
+    Cancelled,
+}
+
+struct Cooldown {
+    target: Target,
+    expires: i64,
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    pub observed: BTreeMap<String, clients::Identity>,
+    pub mobile_peers: BTreeSet<String>,
+    requests: BTreeMap<String, Request>,
+    permits: Vec<Permit>,
+    cooldowns: Vec<Cooldown>,
+}
+
+fn audit(v: &Vault, id: &str, op: &Operation, state: &str, scope: &str) {
+    record_audit(
+        &v.conn,
+        crate::vault::now(),
+        Some(id),
+        op.target.tool,
+        state,
+        Some(&format!("{} · {}", op.target.source.label(), scope)),
+    );
+}
+
+impl Session {
+    pub fn clear_access(&mut self) {
+        self.requests.clear();
+        self.permits.clear();
+        self.cooldowns.clear();
+    }
+
+    pub fn invalidate_client(&mut self, id: &str) {
+        let keep = |source: &Source| match source {
+            Source::Client(name) => *name != id,
+            Source::Custom { id: current, .. } => current != id,
+            Source::Unknown(_) => true,
+        };
+        self.requests
+            .retain(|_, r| keep(&r.operation.target.source));
+        self.permits.retain(|p| keep(&p.operation.target.source));
+        self.cooldowns.retain(|c| keep(&c.target.source));
+    }
+
+    pub fn invalidate_item(&mut self, id: &str) {
+        let changed = |op: &Operation| op.target.item == id || op.key_item.as_deref() == Some(id);
+        self.requests.retain(|_, r| !changed(&r.operation));
+        self.permits.retain(|p| !changed(&p.operation));
+    }
+
+    pub fn invalidate_grant(&mut self, id: &str) {
+        self.requests.retain(|_, r| r.operation.manual_id != id);
+        self.permits.retain(|p| p.operation.manual_id != id);
+    }
+
+    // 解绑时只清除该手机尚可决定或已经批准的请求。桌面独立作出的决定仍有效。
+    pub fn disconnect_mobile(&mut self, device: Option<&str>) {
+        let removed = |id: &str| device.is_none_or(|peer| peer == id);
+        self.mobile_peers.retain(|id| !removed(id));
+        self.requests
+            .retain(|_, r| !r.phone.as_deref().is_some_and(removed));
+        self.permits
+            .retain(|p| p.device == "desktop" || !removed(&p.device));
+    }
+
+    pub fn lock(&mut self, restore: bool) {
+        self.requests.clear();
+        self.cooldowns.clear();
+        self.mobile_peers.clear();
+        self.observed.clear();
+        if !restore {
+            self.permits.clear();
+        }
+    }
+
+    fn prune(&mut self, now: i64) {
+        self.requests.retain(|_, r| r.expires > now);
+        self.permits.retain(|p| p.expires > now);
+        self.cooldowns.retain(|c| c.expires > now);
+    }
+
+    pub fn view(&self, id: &str) -> Option<Value> {
+        self.requests.get(id).map(|r| r.view.clone())
+    }
+
+    pub fn waiting(&self, id: &str) -> bool {
+        self.requests
+            .get(id)
+            .is_some_and(|r| r.state == State::Waiting && r.expires > crate::vault::now())
+    }
+
+    pub fn snapshot(&mut self) -> Value {
+        self.prune(crate::vault::now());
+        let pending: Vec<_> = self
+            .requests
+            .values()
+            .filter(|r| r.state == State::Waiting)
+            .map(|r| &r.view)
+            .collect();
+        let active: Vec<_> = self
+            .permits
+            .iter()
+            .map(|p| {
+                let target = &p.operation.target;
+                json!({
+                    "id": p.id, "tool": target.tool, "client": target.source.label(),
+                    "item": target.item, "scope": p.scope, "expires": p.expires, "device": p.device
+                })
+            })
+            .collect();
+        let cooldowns: Vec<_> = self
+            .cooldowns
+            .iter()
+            .map(|c| {
+                json!({"client":c.target.source.label(),"item":c.target.item,
+            "tool":c.target.tool,"expires":c.expires})
+            })
+            .collect();
+        json!({"pending":pending,"active":active,"cooldowns":cooldowns})
+    }
+
+    pub fn revoke(&mut self, v: &Vault, id: &str) -> Result<()> {
+        let index = self
+            .permits
+            .iter()
+            .position(|p| p.id == id)
+            .context("APPROVAL_EXPIRED")?;
+        let permit = self.permits.remove(index);
+        self.requests.remove(id);
+        audit(v, id, &permit.operation, "revoked", &permit.scope);
+        Ok(())
+    }
+
+    // 桌面和手机均在持有 Engine 锁时进入这里。只有 Waiting 可以产生一次决定。
+    pub fn decide(&mut self, v: &Vault, args: &Value, device: &str, now: i64) -> Result<()> {
+        let id = args["id"].as_str().context("INVALID_REQUEST")?;
+        let r = self.requests.get_mut(id).context("APPROVAL_EXPIRED")?;
+        ensure!(
+            r.state == State::Waiting && r.expires > now,
+            "APPROVAL_EXPIRED"
+        );
+        let policy = load_policy(v)?.on_demand;
+        ensure!(policy.enabled, "APPROVAL_CANCELLED");
+        if device != "desktop" {
+            ensure!(
+                r.phone.as_deref() == Some(device) && self.mobile_peers.contains(device),
+                "INACCESSIBLE"
+            );
+        }
+        let op = &r.operation;
+        if !args["approved"].as_bool().context("INVALID_REQUEST")? {
+            let seconds = args["cooldown"]
+                .as_u64()
+                .unwrap_or(policy.cooldown_seconds.into());
+            ensure!(
+                (policy.cooldown_seconds as u64..=3600).contains(&seconds),
+                "INVALID_DURATION"
+            );
+            r.view = Value::Null;
+            r.state = State::Denied;
+            r.expires = now + seconds as i64;
+            self.cooldowns.push(Cooldown {
+                target: op.target.clone(),
+                expires: r.expires,
+            });
+            audit(v, id, op, "denied", device);
+            let target = op.target.clone();
+            for other in self
+                .requests
+                .values_mut()
+                .filter(|x| x.state == State::Waiting && x.operation.target == target)
+            {
+                other.view = Value::Null;
+                other.state = State::Denied;
+            }
+            return Ok(());
+        }
+        let minutes = args["minutes"].as_u64().context("INVALID_DURATION")?;
+        ensure!(
+            minutes <= r.view["max_minutes"].as_u64().unwrap_or(0),
+            "INVALID_DURATION"
+        );
+        let scope = if minutes == 0 {
+            "once"
+        } else {
+            args["scope"].as_str().context("INVALID_SCOPE")?
+        };
+        if minutes > 0 {
+            ensure!(
+                r.view["scopes"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|s| s == scope)),
+                "INVALID_SCOPE"
+            );
+            self.permits.push(Permit {
+                id: id.into(),
+                operation: op.clone(),
+                scope: scope.into(),
+                expires: now + minutes as i64 * 60,
+                device: device.into(),
+            });
+        }
+        r.view = Value::Null;
+        if device == "desktop" {
+            r.phone = None;
+        }
+        r.state = State::Approved;
+        // 接近申请期限才批准时，为异步重提预留一次领取时间。
+        r.expires = now + 60;
+        audit(
+            v,
+            id,
+            op,
+            "approved",
+            &format!("{device} · {scope} · {minutes}m"),
+        );
+        Ok(())
+    }
+
+    fn status(&mut self, source: &Source, id: &str, cancel: bool, now: i64) -> Result<AccessPlan> {
+        let req = self.requests.get_mut(id).context("APPROVAL_EXPIRED")?;
+        ensure!(req.operation.target.source == *source, "INACCESSIBLE");
+        if cancel && matches!(req.state, State::Waiting | State::Approved) {
+            req.view = Value::Null;
+            req.state = State::Cancelled;
+            self.permits.retain(|p| p.id != id);
+        }
+        let status = match req.state {
+            State::Waiting => "pending",
+            State::Approved => "approved",
+            State::Denied => bail!("APPROVAL_DENIED"),
+            State::Used => bail!("APPROVAL_USED"),
+            State::Cancelled => bail!("APPROVAL_CANCELLED"),
+        };
+        Ok(AccessPlan::Ready(
+            json!({"status":status,"approval_id":id,"expires_in":req.expires-now,"retry_after":3}),
+        ))
+    }
+}
+
+// 仅展示明确的业务字段，其他字符串一律遮盖，避免把凭据发给审批设备。
+fn preview_value(key: &str, value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), preview_value(k, v)))
+                .collect(),
+        ),
+        Value::Array(values) => {
+            Value::Array(values.iter().map(|v| preview_value(key, v)).collect())
+        }
+        _ if matches!(
+            key.to_ascii_lowercase().as_str(),
+            "action"
+                | "operation"
+                | "method"
+                | "limit"
+                | "page"
+                | "offset"
+                | "count"
+                | "enabled"
+                | "amount"
+                | "quantity"
+                | "status"
+                | "type"
+                | "dry_run"
+        ) =>
+        {
+            value.clone()
+        }
+        _ => json!("•••"),
+    }
+}
+
+// 操作级别的匹配先于凭据注入。较宽的授权仍绑定同一条目版本、认证配置和实际目标。
+struct Preview {
+    op: Operation,
+    summary: String,
+    max: u32,
+    scopes: Vec<&'static str>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preview(
+    v: &Vault,
+    policy: &McpPolicy,
+    source: Source,
+    manual: &str,
+    tool: &'static str,
+    args: &Value,
+    now: i64,
+) -> Result<Preview> {
+    let p = &policy.on_demand;
+    let mut op = Operation {
+        target: Target {
+            source,
+            tool,
+            item: String::new(),
+        },
+        manual_id: manual.to_owned(),
+        binding: String::new(),
+        exact: hash(&args.to_string()),
+        fields: BTreeSet::new(),
+        method: String::new(),
+        key_item: None,
+    };
+    if tool == "list_authorized_items" {
+        for key in ["query", "category", "item_type"] {
+            ensure!(
+                args.get(key).is_none_or(Value::is_string),
+                "INVALID_REQUEST"
+            );
+        }
+        let label = if manual.is_empty() {
+            "查询元数据 / Metadata"
+        } else {
+            "扩大授权码查询范围 · 仅本次 / Expand search once"
+        };
+        return Ok(Preview {
+            op,
+            summary: format!(
+                "{label}\n{}",
+                json!({"query":args["query"],"category":args["category"],"type":args["item_type"]})
+            ),
+            max: if manual.is_empty() {
+                p.metadata_minutes
+            } else {
+                0
+            },
+            scopes: vec!["metadata"],
+        });
+    }
+    let id = args["item_ref"].as_str().context("INVALID_REQUEST")?;
+    let (item, record) = v.item_record(id).map_err(|_| anyhow!("INACCESSIBLE"))?;
+    ensure!(p.available(&item, now), "INACCESSIBLE");
+    op.target.item = id.into();
+    let mut binding = Sha256::new();
+    binding.update(record.as_bytes());
+    let (summary, max, scopes) = match tool {
+        "read_fields" => {
+            let ids: Vec<String> = serde_json::from_value(args["field_ids"].clone())
+                .map_err(|_| anyhow!("INVALID_REQUEST"))?;
+            ensure!(!ids.is_empty(), "INVALID_REQUEST");
+            let available = p.fields(&item).context("INACCESSIBLE")?;
+            for field in ids {
+                let key = item
+                    .find_field_by_key(&field)
+                    .and_then(|f| item.canonical_field_key(f))
+                    .unwrap_or(&field);
+                let (_, secret) = available
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .context("INACCESSIBLE")?;
+                ensure!(!(*secret && policy.forward.enabled), "SECRET_ISOLATED");
+                op.fields.insert(key.to_owned());
+            }
+            (
+                format!(
+                    "{}\n{}",
+                    item.name,
+                    op.fields.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                p.read_minutes,
+                vec!["fields"],
+            )
+        }
+        "forward_ssh" => {
+            ensure!(policy.forward.allow_ssh, "PROTOCOL_DISABLED");
+            ensure!(item.template_id() == "server", "UNSUPPORTED_PROTOCOL");
+            let command = args["command"].as_str().context("INVALID_REQUEST")?;
+            forward::validate_ssh_command(command)?;
+            let host = v
+                .item_field_value(&item, "host")?
+                .context("INVALID_REQUEST")?;
+            let field = |key: &str| {
+                item.find_field_by_key(key)
+                    .and_then(|f| item.projected_value(f))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            let key = if let Some(key_id) = args.get("key_item_ref") {
+                Some(
+                    v.item(key_id.as_str().context("INVALID_REQUEST")?)
+                        .map_err(|_| anyhow!("INACCESSIBLE"))?,
+                )
+            } else if let Some(reference) = field("key").filter(|s| !s.starts_with("-----BEGIN ")) {
+                Some(
+                    v.items()?
+                        .into_iter()
+                        .find(|i| {
+                            i.template_id() == "rsa"
+                                && p.available(i, now)
+                                && (i.id == reference
+                                    || i.name == reference
+                                    || i.alias.as_deref() == Some(reference))
+                        })
+                        .context("INACCESSIBLE")?,
+                )
+            } else {
+                None
+            };
+            let key_label = if let Some(key) = key {
+                ensure!(
+                    p.available(&key, now) && key.template_id() == "rsa",
+                    "INACCESSIBLE"
+                );
+                ensure!(
+                    key.find_field_by_key("private_key")
+                        .and_then(|f| key.projected_value(f))
+                        .is_some_and(|k| !k.trim().is_empty()),
+                    "INVALID_REQUEST"
+                );
+                op.key_item = Some(key.id.clone());
+                binding.update(Zeroizing::new(serde_json::to_vec(&key)?).as_slice());
+                format!(" · {}", key.name)
+            } else {
+                String::new()
+            };
+            let mut scopes = vec!["exact"];
+            if p.ssh_all {
+                scopes.push("server");
+            }
+            (
+                format!(
+                    "{} · {}@{}:{}{}\n{}",
+                    item.name,
+                    field("username").unwrap_or(""),
+                    host,
+                    field("port").unwrap_or("22"),
+                    key_label,
+                    command
+                ),
+                p.ssh_minutes,
+                scopes,
+            )
+        }
+        "forward_http" => {
+            ensure!(policy.forward.allow_http, "PROTOCOL_DISABLED");
+            ensure!(
+                forward_capabilities_for_item(&item, &policy.forward).contains(&"http"),
+                "UNSUPPORTED_PROTOCOL"
+            );
+            let method = args["method"]
+                .as_str()
+                .context("INVALID_REQUEST")?
+                .trim()
+                .to_ascii_uppercase();
+            ensure!(
+                matches!(
+                    &*method,
+                    "GET" | "POST" | "PATCH" | "PUT" | "HEAD" | "OPTIONS" | "DELETE"
+                ),
+                "INVALID_REQUEST"
+            );
+            let base = ["url", "website", "host"].iter().find_map(|key| {
+                item.find_field_by_key(key)
+                    .and_then(|f| item.projected_value(f))
+                    .filter(|s| !s.trim().is_empty())
+            });
+            let (url, _) = forward::resolve_http_target(
+                args["url"].as_str(),
+                base,
+                policy.forward.allow_unpinned_hosts,
+            )?;
+            let origin = url.origin().ascii_serialization();
+            // 摘要、限时范围、执行使用同一套模板解析和默认认证字段，绑定注入位置。
+            let mut refs = BTreeSet::new();
+            let input = render_http_inputs(
+                args,
+                item.template_id(),
+                &mut url.clone(),
+                |location, key| {
+                    let field = item.find_field_by_key(key);
+                    ensure!(
+                        field.is_some() || COMMON_FIELD_KEYS.contains(&key),
+                        "INACCESSIBLE"
+                    );
+                    let canonical = field
+                        .and_then(|f| item.canonical_field_key(f))
+                        .unwrap_or(key);
+                    refs.insert((location.to_owned(), canonical.to_owned()));
+                    Ok((Zeroizing::new(String::new()), false))
+                },
+            )?;
+            binding.update(serde_json::to_vec(&(
+                &origin,
+                &args["auth_injection"],
+                &refs,
+            ))?);
+            op.method = method.clone();
+            let mut scopes = vec!["exact"];
+            if p.http_scope != "exact" {
+                scopes.push("method");
+            }
+            if p.http_scope == "site" {
+                scopes.push("site");
+            }
+            let mut summary = format!(
+                "{}\n{method} {origin}{}\nAuth: {} · Fields: {}",
+                item.name,
+                url.path(),
+                input.auth_mode,
+                refs.iter()
+                    .map(|(location, field)| format!("{location} → {field}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            // 只投影注入前的业务参数。认证头及自由文本不进入跨端审批消息。
+            for (key, value) in url.query_pairs() {
+                let display = preview_value(&key, &json!(value));
+                summary.push_str(&format!("\n?{key} = {display}"));
+            }
+            if let Some(headers) = args["headers"].as_object() {
+                summary.push_str(&format!(
+                    "\nHeaders: {}",
+                    headers.keys().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+            if let Some(body) = args.get("body") {
+                let details = if let Some(raw) = body.as_str() {
+                    serde_json::from_str::<Value>(raw)
+                        .map(|v| preview_value("", &v))
+                        .unwrap_or_else(|_| json!("•••"))
+                } else {
+                    preview_value("", body)
+                };
+                summary.push_str(&format!("\nBody: {details}"));
+            }
+            (summary, p.http_minutes, scopes)
+        }
+        _ => bail!("UNKNOWN_TOOL"),
+    };
+    op.binding = hex::encode(binding.finalize());
+    Ok(Preview {
+        op,
+        summary,
+        max,
+        scopes,
+    })
+}
+
+impl Session {
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(
+        &mut self,
+        v: &mut Vault,
+        source: Source,
+        token: &str,
+        tool: &str,
+        args: &Value,
+        now: i64,
+        root: &Path,
+        askpass: Option<PathBuf>,
+    ) -> Result<AccessPlan> {
+        self.prune(now);
+        let tool = normalize_tool_name(tool);
+        let mut args = args.as_object().context("INVALID_REQUEST")?.clone();
+        let approval = args
+            .remove("approval_id")
+            .map(|id| id.as_str().map(str::to_owned).context("INVALID_REQUEST"))
+            .transpose()?;
+        if tool == "get_approval_status" {
+            return self.status(
+                &source,
+                approval.as_deref().context("INVALID_REQUEST")?,
+                args.get("cancel") == Some(&Value::Bool(true)),
+                now,
+            );
+        }
+        let mut policy = load_policy(v)?;
+        let p = &policy.on_demand;
+        let expand = match args.get("scope") {
+            None => false,
+            Some(x) if x == "on_demand" && tool == "list_authorized_items" => true,
+            _ => bail!("INVALID_REQUEST"),
+        };
+        let args = Value::Object(args);
+        let mut manual = String::new();
+        if !token.trim().is_empty() {
+            let grant = active_grant(v, token, tool, now)?;
+            manual = grant.0.clone();
+            let isolated = grant.1.mode == GrantMode::Forward;
+            if !expand && approval.is_none() {
+                match execute_granted(v, grant, tool, &args, now, &policy, root, askpass.clone()) {
+                    Err(e)
+                        if p.enabled
+                            && p.supplement
+                            && matches!(
+                                e.to_string().as_str(),
+                                "INACCESSIBLE" | "FORWARD_DISABLED"
+                            ) => {}
+                    result => return result,
+                }
+            }
+            ensure!(p.enabled && p.supplement, "INACCESSIBLE");
+            // 转发码的隔离只针对秘密值。补充申请可以读取获批的非敏感字段。
+            policy.forward.enabled |= isolated;
+        }
+        if !p.enabled {
+            record_audit(&v.conn, now, None, tool, "invalid", None);
+            bail!("AUTH_INVALID");
+        }
+        ensure!(source != Source::Unknown(0), "INACCESSIBLE");
+        let known = !matches!(source, Source::Unknown(_));
+        let Preview {
+            op,
+            summary,
+            max,
+            scopes,
+        } = preview(v, &policy, source, &manual, tool, &args, now).inspect_err(|e| {
+            record_audit(
+                &v.conn,
+                now,
+                None,
+                tool,
+                audit_outcome(&e.to_string()),
+                None,
+            )
+        })?;
+        let lookup = tool == "list_authorized_items";
+        let expanded = lookup && !manual.is_empty();
+        let mut grant_id = String::new();
+        if let Some(id) = approval {
+            let request = self.requests.get_mut(&id).context("APPROVAL_EXPIRED")?;
+            ensure!(request.operation == op, "INACCESSIBLE");
+            match request.state {
+                State::Approved => request.state = State::Used,
+                State::Used => bail!("APPROVAL_USED"),
+                State::Denied => bail!("APPROVAL_DENIED"),
+                State::Waiting => bail!("INVALID_REQUEST"),
+                State::Cancelled => bail!("APPROVAL_CANCELLED"),
+            }
+            grant_id = id;
+        } else if expanded || !known || !lookup || p.ask_metadata {
+            if let Some(permit) = self
+                .permits
+                .iter()
+                .find(|a| !expanded && known && a.covers(&op))
+            {
+                audit(v, &permit.id, &op, "reused", &permit.scope);
+                grant_id = permit.id.clone();
+            } else {
+                if let Some(c) = self.cooldowns.iter().find(|c| c.target == op.target) {
+                    audit(v, "", &op, "cooldown", "");
+                    return Ok(AccessPlan::Ready(
+                        json!({"error":"APPROVAL_COOLDOWN","retry_after":c.expires-now,"message":"User declined. Do not retry automatically."}),
+                    ));
+                }
+                let id = uuid::Uuid::new_v4().to_string();
+                let expires = now + p.expires_seconds as i64;
+                let view = json!({"id":id,"summary":summary,"tool":tool,"item":op.target.item,"client":op.target.source.label(),
+                    "max_minutes":if known{max}else{0},"scopes":scopes,"expires":expires,"cooldown":p.cooldown_seconds,"expanded":expanded});
+                audit(v, &id, &op, "pending", "");
+                self.requests.insert(
+                    id.clone(),
+                    Request {
+                        operation: op,
+                        phone: p
+                            .phone
+                            .as_ref()
+                            .and_then(|peer| peer["id"].as_str())
+                            .map(str::to_owned),
+                        view,
+                        expires,
+                        state: State::Waiting,
+                    },
+                );
+                return Ok(AccessPlan::Ready(
+                    json!({"status":"pending","approval_id":id,"expires_in":p.expires_seconds,
+                    "retry_after":3,"sync_seconds":p.wait_seconds}),
+                ));
+            }
+        }
+        let mut rules = p.clone();
+        if matches!(tool, "forward_ssh" | "forward_http") {
+            // 隐藏定位字段只限制对外展示；已批准转发仍可在本地使用主机和认证字段。
+            rules.hidden.clear();
+        }
+        let grant = Grant {
+            demand: Some(rules),
+            approved_by: None,
+            paused: false,
+            scope: BTreeMap::new(),
+            type_scope: BTreeMap::new(),
+            categories: Vec::new(),
+            label: None,
+            mode: if tool.starts_with("forward_") {
+                GrantMode::Forward
+            } else {
+                GrantMode::Direct
+            },
+            token: None,
+            created_at: now,
+            expires_at: None,
+            last_used: None,
+            revoked: false,
+        };
+        // 固定预览选中的密钥，执行阶段不能再次按易变的名称或别名选择。
+        let mut args = args;
+        if let Some(key) = &op.key_item {
+            args["key_item_ref"] = json!(key);
+        }
+        let mut plan = execute_granted(
+            v,
+            (grant_id, grant),
+            tool,
+            &args,
+            now,
+            &policy,
+            root,
+            askpass,
+        )?;
+        if let AccessPlan::Forward { target_summary, .. } = &mut plan {
+            // 不把完整 URL 路径、命令或参数写入持久化审计。
+            *target_summary = op.target.source.label().to_owned();
+        }
+        Ok(plan)
+    }
+}
+
+#[cfg(test)]
+#[path = "demand_tests.rs"]
+mod tests;

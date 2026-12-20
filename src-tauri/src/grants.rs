@@ -16,6 +16,9 @@ use crate::vault::{
     COMMON_FIELD_KEYS, CUSTOM_SECRET_KEY, CUSTOM_TEXT_KEY,
 };
 
+pub(crate) mod clients;
+pub(crate) mod demand;
+
 const VALID_GRANT_MINUTES: &[i64] = &[0, 5, 10, 60, 180, 1440];
 const MCP_POLICY_META_KEY: &str = "mcp_policy";
 const MCP_POLICY_CONTEXT: &str = "meta/mcp_policy";
@@ -37,10 +40,14 @@ pub struct McpPolicy {
     pub categories: Vec<String>,
     /// 终端级安全转发配置
     pub forward: ForwardSettings,
+    pub on_demand: demand::Policy,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Grant {
+    // 按需批准只在调用时构造，不进入授权码表。
+    #[serde(skip)]
+    demand: Option<demand::Policy>,
     /// 只有实际批准过本次签发的设备可查询或远程吊销该授权。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approved_by: Option<String>,
@@ -142,6 +149,7 @@ fn save_policy(v: &Vault, policy: &McpPolicy) -> Result<()> {
     validate_type_scope(&policy.type_scope, true)?;
     validate_categories(v, &policy.categories)?;
     policy.forward.validate()?;
+    policy.on_demand.validate()?;
     let sealed = v.seal(MCP_POLICY_CONTEXT, &serde_json::to_vec(policy)?)?;
     v.set_meta_value(MCP_POLICY_META_KEY, &sealed)
 }
@@ -203,6 +211,9 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
             if let Some(raw_forward) = args.get("forward") {
                 policy.forward = serde_json::from_value(raw_forward.clone())
                     .map_err(|_| anyhow!("INVALID_FORWARD_SETTINGS"))?;
+            }
+            if let Some(value) = args.get("on_demand") {
+                policy.on_demand = serde_json::from_value(value.clone())?;
             }
             save_policy(v, &policy)?;
             Ok(serde_json::to_value(policy)?)
@@ -285,6 +296,7 @@ pub fn command(v: &mut Vault, action: &str, args: &Value) -> Result<Value> {
             let id = random_id();
             let token = random_token();
             let grant = Grant {
+                demand: None,
                 approved_by: args["approved_by"].as_str().map(str::to_owned),
                 scope: legacy_scope,
                 type_scope,
@@ -458,6 +470,7 @@ pub fn record_audit(
 
 pub fn normalize_tool_name(tool: &str) -> &'static str {
     match tool {
+        "get_approval_status" => "get_approval_status",
         "list_authorized_items" => "list_authorized_items",
         "read_fields" => "read_fields",
         "forward_ssh" => "forward_ssh",
@@ -482,8 +495,24 @@ pub fn audit_outcome(err_code: &str) -> &'static str {
     }
 }
 
+// 旧服务器的“关联密钥说明”可能实际存放内嵌私钥，敏感性须和 SSH 解析规则一致。
+fn secret_field(item: &Item, field: &crate::vault::Field) -> bool {
+    let key = item.canonical_field_key(field).unwrap_or(&field.id);
+    field.mode == "secret"
+        || is_secret_type_field_key(item.template_id(), key)
+        || (item.template_id() == "server"
+            && key == "key"
+            && field
+                .value
+                .as_deref()
+                .is_some_and(|v| v.trim_start().starts_with("-----BEGIN ")))
+}
+
 /// 解析某条目在当前授权下允许的字段列表：返回 Vec<(对外字段名, 是否密文)>。
 fn authorized_fields_for_item(g: &Grant, item: &Item) -> Option<Vec<(String, bool)>> {
+    if let Some(policy) = &g.demand {
+        return policy.fields(item);
+    }
     if !g.type_scope.is_empty() {
         if !category_matches(&g.categories, item.category.as_deref()) {
             return None;
@@ -507,9 +536,7 @@ fn authorized_fields_for_item(g: &Grant, item: &Item) -> Option<Vec<(String, boo
                     }
                 }
             } else if let Some(field) = item.find_field_by_key(key) {
-                let is_secret =
-                    field.mode == "secret" || is_secret_type_field_key(template_id, key);
-                out.push((key.clone(), is_secret));
+                out.push((key.clone(), secret_field(item, field)));
             }
         }
         if out.is_empty() {
@@ -528,7 +555,7 @@ fn authorized_fields_for_item(g: &Grant, item: &Item) -> Option<Vec<(String, boo
                 .fields
                 .iter()
                 .find(|f| &f.id == field_id)
-                .is_some_and(|f| f.mode == "secret");
+                .is_some_and(|f| secret_field(item, f));
             out.push((field_id.clone(), is_secret));
         }
     }
@@ -615,6 +642,12 @@ pub fn prepare_access(
     root: &Path,
     askpass_bin: Option<PathBuf>,
 ) -> Result<AccessPlan> {
+    let grant = active_grant(v, token, tool, now)?;
+    let policy = load_policy(v)?;
+    execute_granted(v, grant, tool, args, now, &policy, root, askpass_bin)
+}
+
+fn active_grant(v: &Vault, token: &str, tool: &str, now: i64) -> Result<(String, Grant)> {
     let token = token.trim();
     let found: Option<(String, String)> = if token.is_empty() {
         None
@@ -627,14 +660,38 @@ pub fn prepare_access(
             )
             .optional()?
     };
-    let audit_id = found.as_ref().map(|(id, _)| id.clone());
-    let known_tool = normalize_tool_name(tool);
+    let Some((id, body)) = found else {
+        record_audit(&v.conn, now, None, tool, "invalid", None);
+        bail!("AUTH_INVALID");
+    };
+    let grant: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
+    grant.require_active(now).inspect_err(|e| {
+        record_audit(
+            &v.conn,
+            now,
+            Some(&id),
+            tool,
+            audit_outcome(&e.to_string()),
+            None,
+        );
+    })?;
+    Ok((id, grant))
+}
 
+#[allow(clippy::too_many_arguments)]
+fn execute_granted(
+    v: &mut Vault,
+    (id, mut g): (String, Grant),
+    tool: &str,
+    args: &Value,
+    now: i64,
+    policy: &McpPolicy,
+    root: &Path,
+    askpass_bin: Option<PathBuf>,
+) -> Result<AccessPlan> {
+    let known_tool = normalize_tool_name(tool);
+    let audit_id = (!id.is_empty()).then(|| id.clone());
     let result: Result<(AccessPlan, Option<String>)> = (|| {
-        let (id, body) = found.ok_or_else(|| anyhow!("AUTH_INVALID"))?;
-        let mut g: Grant = serde_json::from_slice(&v.unseal(&format!("grant/{id}"), &body)?)?;
-        g.require_active(now)?;
-        let policy = load_policy(v)?;
         let forward_active = policy.forward.enabled || g.mode == GrantMode::Forward;
         let effective_mode = if forward_active { "forward" } else { "direct" };
 
@@ -656,7 +713,7 @@ pub fn prepare_access(
                     .map(|s| s.trim().to_lowercase())
                     .filter(|s| !s.is_empty());
 
-                let candidate_items: Vec<Item> = if !g.type_scope.is_empty() {
+                let candidate_items: Vec<Item> = if g.demand.is_some() || !g.type_scope.is_empty() {
                     v.items()?
                 } else {
                     let mut out = Vec::new();
@@ -703,6 +760,9 @@ pub fn prepare_access(
                         None
                     };
                     if let Some(cat_filter) = &category_filter {
+                        if g.demand.is_some() && !has_field("category") {
+                            continue;
+                        }
                         let matched_cat = category_name
                             .as_deref()
                             .is_some_and(|n| n.to_lowercase().contains(cat_filter))
@@ -724,12 +784,31 @@ pub fn prepare_access(
                     ];
                     for key in locator_keys {
                         if allowed.iter().any(|(f, secret)| f == key && !secret) {
-                            if let Ok(Some(val)) = v.item_field_value(&item, key) {
+                            if let Some(mut val) = v.item_field_value(&item, key)? {
+                                // 按需定位只需站点，路径、查询串和 URL 内嵌凭据不能进入摘要或搜索。
+                                if g.demand.is_some()
+                                    && (matches!(key, "url" | "website")
+                                        || (key == "host"
+                                            && val.contains(['/', '?', '#', '@', '\\'])))
+                                {
+                                    let Ok((url, _)) =
+                                        forward::resolve_http_target(None, Some(&val), true)
+                                    else {
+                                        continue;
+                                    };
+                                    val = url.origin().ascii_serialization();
+                                }
                                 if !val.is_empty() {
                                     searchable_parts.push(val.to_lowercase());
                                     summary_map.insert(key.into(), json!(val));
                                 }
                             }
+                        }
+                    }
+                    if has_field("notes") && g.demand.is_some() {
+                        if let Some(notes) = &item.notes {
+                            searchable_parts.push(notes.to_lowercase());
+                            summary_map.insert("notes".into(), json!(notes));
                         }
                     }
                     if has_field("name") {
@@ -772,8 +851,16 @@ pub fn prepare_access(
                     if !summary_map.is_empty() {
                         entry["summary"] = Value::Object(summary_map);
                     }
+                    if g.demand.is_some() {
+                        // 可申请的字段不代表已获得读取权限。
+                        entry["requestable_fields"] = entry["field_ids"].take();
+                        entry["allowed_fields"] = json!([]);
+                        entry["field_ids"] = json!([]);
+                    }
                     if forward_active {
                         entry["isolated_secret_fields"] = json!(isolated_secrets);
+                    }
+                    if g.demand.is_some() || forward_active {
                         entry["forward_capabilities"] =
                             json!(forward_capabilities_for_item(&item, &policy.forward));
                     }
@@ -789,6 +876,14 @@ pub fn prepare_access(
                     },
                     "items": items,
                 });
+                if g.demand.is_some() {
+                    payload["mode"] = json!("on_demand");
+                    payload["forwarding"] = json!({
+                        "enabled":true, "allow_ssh":policy.forward.allow_ssh,
+                        "allow_http":policy.forward.allow_http, "requires_approval":true,
+                        "secret_isolation":policy.forward.enabled
+                    });
+                }
                 if !g.type_scope.is_empty() {
                     payload["authorized_types"] = json!(g.type_scope);
                 }
@@ -887,6 +982,9 @@ pub fn prepare_access(
             _ => bail!("UNKNOWN_TOOL"),
         };
 
+        if g.demand.is_some() {
+            return Ok((plan, detail));
+        }
         g.last_used = Some(now);
         v.conn.execute(
             "UPDATE grants SET body=?2 WHERE id=?1",
@@ -1062,6 +1160,7 @@ fn build_ssh_job(
 
     let target_summary = format!("ssh:{host}:{port}");
     Ok(SshJob {
+        on_demand: g.demand.is_some(),
         host,
         port,
         username,
@@ -1073,6 +1172,228 @@ fn build_ssh_job(
         root: root.to_path_buf(),
         askpass_bin,
         target_summary,
+        secrets,
+    })
+}
+
+// 路由和请求方法由已批准的 URL 和 method 决定，不能再由头字段覆盖。
+fn check_http_header(name: &str) -> Result<()> {
+    let parsed = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| anyhow!("INVALID_REQUEST"))?;
+    if matches!(
+        parsed.as_str(),
+        "host" | "x-http-method-override" | "x-method-override" | "x-http-method"
+    ) {
+        bail!("INVALID_REQUEST");
+    }
+    Ok(())
+}
+
+struct HttpInputs<'a> {
+    auth_mode: &'a str,
+    headers: Vec<(String, Zeroizing<String>)>,
+    body: Option<Zeroizing<String>>,
+    secrets: Vec<Zeroizing<String>>,
+}
+
+// 预览只记录实际解析到的字段和位置并填入空值。执行时才注入凭据。
+fn render_http_inputs<'a>(
+    args: &'a Value,
+    template_id: &str,
+    url: &mut reqwest::Url,
+    mut resolve: impl FnMut(&str, &str) -> Result<(Zeroizing<String>, bool)>,
+) -> Result<HttpInputs<'a>> {
+    if args.get("headers").is_some_and(|v| !v.is_object())
+        || args.get("url").is_some_and(|v| !v.is_string())
+        || args.get("auth_injection").is_some_and(|v| {
+            v.as_object().is_none_or(|fields| {
+                fields.iter().any(|(k, v)| {
+                    !v.is_string()
+                        || !matches!(
+                            k.as_str(),
+                            "mode"
+                                | "field"
+                                | "username_field"
+                                | "password_field"
+                                | "header_name"
+                                | "prefix"
+                                | "param_name"
+                        )
+                })
+            })
+        })
+    {
+        bail!("INVALID_REQUEST");
+    }
+    let mut secrets = Vec::new();
+    let mut read_field =
+        |location: &str, key: &str, sensitive: bool| -> Result<Zeroizing<String>> {
+            let (value, secret) = resolve(location, key)?;
+            if sensitive || secret {
+                secrets.push(value.clone());
+            }
+            Ok(value)
+        };
+    // 允许在 query 参数中使用模板占位符（绝不替换 host/scheme）。
+    if let Some(raw_query) = url.query().map(str::to_owned) {
+        if raw_query.contains("{{") {
+            let rendered_q = forward::render_template_string(&raw_query, &mut |key, is_sec| {
+                read_field("query", key, is_sec)
+            })?;
+            url.set_query(Some(&rendered_q));
+        }
+    }
+
+    let mut headers: Vec<(String, Zeroizing<String>)> = Vec::new();
+    if let Some(raw_headers) = args.get("headers").and_then(Value::as_object) {
+        for (k, val) in raw_headers {
+            check_http_header(k)?;
+            let raw = val.as_str().ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
+            let rendered = forward::render_template_string(raw, &mut |key, is_sec| {
+                read_field(&format!("header:{}", k.to_ascii_lowercase()), key, is_sec)
+            })?;
+            headers.push((k.clone(), rendered));
+        }
+    }
+
+    let body = match args.get("body") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let rendered = forward::render_template_string(s, &mut |key, is_sec| {
+                read_field("body", key, is_sec)
+            })?;
+            Some(rendered)
+        }
+        Some(other) => {
+            let serialized = serde_json::to_string(other)?;
+            let rendered = forward::render_template_string(&serialized, &mut |key, is_sec| {
+                read_field("body", key, is_sec)
+            })?;
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push((
+                    "Content-Type".into(),
+                    Zeroizing::new("application/json".into()),
+                ));
+            }
+            Some(rendered)
+        }
+    };
+
+    // 根据 auth_injection 配置自动注入认证凭据
+    let injection = args.get("auth_injection").unwrap_or(&Value::Null);
+    let auth_mode = injection
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+
+    let effective_auth_mode = if auth_mode == "auto" {
+        match template_id {
+            "token" => "bearer",
+            "login" | "app" => "basic",
+            _ => "template_only",
+        }
+    } else {
+        auth_mode
+    };
+
+    match effective_auth_mode {
+        "bearer" => {
+            let field_key =
+                injection
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .unwrap_or(match template_id {
+                        "token" => "token",
+                        "app" => "client_secret",
+                        _ => "password",
+                    });
+            let secret = read_field("auth", field_key, true)?;
+            let prefix = injection
+                .get("prefix")
+                .and_then(Value::as_str)
+                .unwrap_or("Bearer ");
+            let header_val = Zeroizing::new(format!("{prefix}{}", secret.as_str()));
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+            headers.push(("Authorization".into(), header_val));
+        }
+        "basic" => {
+            let user_key = injection
+                .get("username_field")
+                .and_then(Value::as_str)
+                .unwrap_or(if template_id == "app" {
+                    "client_id"
+                } else {
+                    "username"
+                });
+            let pass_key = injection
+                .get("password_field")
+                .and_then(Value::as_str)
+                .unwrap_or(if template_id == "app" {
+                    "client_secret"
+                } else {
+                    "password"
+                });
+            let user = read_field("auth", user_key, false)?;
+            let pass = read_field("auth", pass_key, true)?;
+            let combined = Zeroizing::new(format!("{}:{}", user.as_str(), pass.as_str()));
+            let encoded = Zeroizing::new(B64.encode(combined.as_bytes()));
+            secrets.push(encoded.clone());
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+            headers.push((
+                "Authorization".into(),
+                Zeroizing::new(format!("Basic {}", encoded.as_str())),
+            ));
+        }
+        "header" => {
+            let header_name = injection
+                .get("header_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
+            check_http_header(header_name)?;
+            let field_key = injection
+                .get("field")
+                .and_then(Value::as_str)
+                .unwrap_or("token");
+            let prefix = injection
+                .get("prefix")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let secret = read_field(
+                &format!("header:{}", header_name.to_ascii_lowercase()),
+                field_key,
+                true,
+            )?;
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case(header_name));
+            headers.push((
+                header_name.to_owned(),
+                Zeroizing::new(format!("{prefix}{}", secret.as_str())),
+            ));
+        }
+        "query" => {
+            let param_name = injection
+                .get("param_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
+            let field_key = injection
+                .get("field")
+                .and_then(Value::as_str)
+                .unwrap_or("token");
+            let secret = read_field(&format!("query:{param_name}"), field_key, true)?;
+            url.query_pairs_mut().append_pair(param_name, &secret);
+        }
+        "template_only" | "none" => {}
+        _ => bail!("INVALID_REQUEST"),
+    }
+
+    Ok(HttpInputs {
+        auth_mode: effective_auth_mode,
+        headers,
+        body,
         secrets,
     })
 }
@@ -1105,41 +1426,18 @@ fn build_http_job(
         bail!("INACCESSIBLE");
     }
 
-    let mut secrets: Vec<Zeroizing<String>> = Vec::new();
-    let mut read_field = |key: &str, expect_secret: Option<bool>| -> Result<Zeroizing<String>> {
-        let Some((canonical, is_secret)) = item_field_authorized(g, &item, key) else {
-            bail!("INACCESSIBLE");
-        };
-        if let Some(must_secret) = expect_secret {
-            if must_secret && !is_secret {
-                // 允许 secret: 占位符也读取指定字段，但仍记入脱敏集合
-            }
-        }
-        let val = v
-            .item_field_value(&item, &canonical)
-            .map_err(|_| anyhow!("INACCESSIBLE"))?
-            .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
-        let z = Zeroizing::new(val);
-        if is_secret || expect_secret == Some(true) {
-            secrets.push(z.clone());
-        }
-        Ok(z)
-    };
-
     // 定位条目基准 URL（用于域名绑定校验与相对路径拼接）
-    let item_base = ["url", "website", "host"]
-        .into_iter()
-        .find_map(|k| {
-            if item_field_authorized(g, &item, k).is_some() {
-                v.item_field_value(&item, k)
-                    .ok()
-                    .flatten()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-            } else {
-                None
-            }
-        });
+    let item_base = ["url", "website", "host"].into_iter().find_map(|k| {
+        if item_field_authorized(g, &item, k).is_some() {
+            v.item_field_value(&item, k)
+                .ok()
+                .flatten()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    });
 
     let requested_url = args.get("url").and_then(Value::as_str);
     let (mut url, url_summary) = forward::resolve_http_target(
@@ -1148,155 +1446,14 @@ fn build_http_job(
         settings.allow_unpinned_hosts,
     )?;
 
-    // 允许在 query 参数中使用模板占位符（绝不替换 host/scheme）。
-    if let Some(raw_query) = url.query().map(str::to_owned) {
-        if raw_query.contains("{{") {
-            let rendered_q = forward::render_template_string(&raw_query, &mut |key, is_sec| {
-                read_field(key, Some(is_sec))
-            })?;
-            url.set_query(Some(&rendered_q));
-        }
-    }
-
-    let mut headers: Vec<(String, Zeroizing<String>)> = Vec::new();
-    if let Some(raw_headers) = args.get("headers").and_then(Value::as_object) {
-        for (k, val) in raw_headers {
-            let raw = val.as_str().ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
-            let rendered = forward::render_template_string(raw, &mut |key, is_sec| {
-                read_field(key, Some(is_sec))
-            })?;
-            headers.push((k.clone(), rendered));
-        }
-    }
-
-    let body = match args.get("body") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => {
-            let rendered = forward::render_template_string(s, &mut |key, is_sec| {
-                read_field(key, Some(is_sec))
-            })?;
-            Some(rendered)
-        }
-        Some(other) => {
-            let serialized = serde_json::to_string(other)?;
-            let rendered = forward::render_template_string(&serialized, &mut |key, is_sec| {
-                read_field(key, Some(is_sec))
-            })?;
-            if !headers
-                .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-            {
-                headers.push((
-                    "Content-Type".into(),
-                    Zeroizing::new("application/json".into()),
-                ));
-            }
-            Some(rendered)
-        }
-    };
-
-    // 根据 auth_injection 配置自动注入认证凭据
-    let injection = args.get("auth_injection").unwrap_or(&Value::Null);
-    let auth_mode = injection
-        .get("mode")
-        .and_then(Value::as_str)
-        .unwrap_or("auto");
-
-    let template_id = item.template_id();
-    let effective_auth_mode = if auth_mode == "auto" {
-        match template_id {
-            "token" => "bearer",
-            "login" | "app" => "basic",
-            _ => "template_only",
-        }
-    } else {
-        auth_mode
-    };
-
-    match effective_auth_mode {
-        "bearer" => {
-            let field_key = injection
-                .get("field")
-                .and_then(Value::as_str)
-                .unwrap_or(match template_id {
-                    "token" => "token",
-                    "app" => "client_secret",
-                    _ => "password",
-                });
-            let secret = read_field(field_key, Some(true))?;
-            let prefix = injection
-                .get("prefix")
-                .and_then(Value::as_str)
-                .unwrap_or("Bearer ");
-            let header_val = Zeroizing::new(format!("{prefix}{}", secret.as_str()));
-            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
-            headers.push(("Authorization".into(), header_val));
-        }
-        "basic" => {
-            let user_key = injection
-                .get("username_field")
-                .and_then(Value::as_str)
-                .unwrap_or(if template_id == "app" {
-                    "client_id"
-                } else {
-                    "username"
-                });
-            let pass_key = injection
-                .get("password_field")
-                .and_then(Value::as_str)
-                .unwrap_or(if template_id == "app" {
-                    "client_secret"
-                } else {
-                    "password"
-                });
-            let user = read_field(user_key, Some(false))?;
-            let pass = read_field(pass_key, Some(true))?;
-            let combined = Zeroizing::new(format!("{}:{}", user.as_str(), pass.as_str()));
-            let encoded = Zeroizing::new(B64.encode(combined.as_bytes()));
-            secrets.push(encoded.clone());
-            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
-            headers.push((
-                "Authorization".into(),
-                Zeroizing::new(format!("Basic {}", encoded.as_str())),
-            ));
-        }
-        "header" => {
-            let header_name = injection
-                .get("header_name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
-            let field_key = injection
-                .get("field")
-                .and_then(Value::as_str)
-                .unwrap_or("token");
-            let prefix = injection
-                .get("prefix")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let secret = read_field(field_key, Some(true))?;
-            headers.retain(|(k, _)| !k.eq_ignore_ascii_case(header_name));
-            headers.push((
-                header_name.to_owned(),
-                Zeroizing::new(format!("{prefix}{}", secret.as_str())),
-            ));
-        }
-        "query" => {
-            let param_name = injection
-                .get("param_name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
-            let field_key = injection
-                .get("field")
-                .and_then(Value::as_str)
-                .unwrap_or("token");
-            let secret = read_field(field_key, Some(true))?;
-            url.query_pairs_mut().append_pair(param_name, &secret);
-        }
-        "template_only" | "none" => {}
-        _ => bail!("INVALID_REQUEST"),
-    }
+    let input = render_http_inputs(args, item.template_id(), &mut url, |_, key| {
+        let (canonical, secret) =
+            item_field_authorized(g, &item, key).ok_or_else(|| anyhow!("INACCESSIBLE"))?;
+        let value = v
+            .item_field_value(&item, &canonical)?
+            .ok_or_else(|| anyhow!("INVALID_REQUEST"))?;
+        Ok((Zeroizing::new(value), secret))
+    })?;
 
     let timeout_secs = args
         .get("timeout_secs")
@@ -1308,11 +1465,11 @@ fn build_http_job(
     Ok(HttpJob {
         method,
         url: url.into(),
-        headers,
-        body,
+        headers: input.headers,
+        body: input.body,
         timeout_secs,
         target_summary,
-        secrets,
+        secrets: input.secrets,
     })
 }
 
@@ -1353,7 +1510,12 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    fn make_server_item(name: &str, host: &str, username: &str, password: &str) -> Value {
+    pub(super) fn make_server_item(
+        name: &str,
+        host: &str,
+        username: &str,
+        password: &str,
+    ) -> Value {
         json!({
             "kind": "custom",
             "name": name,

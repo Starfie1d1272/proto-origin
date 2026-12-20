@@ -330,6 +330,51 @@ fn dispatch_blocking(app: &AppHandle, action: &str, args: &Value) -> Result<Valu
             let _ = runtime.wake.try_send(());
             Value::Null
         }
+        "mcp_client_pick" | "mcp_client_add" => {
+            use crate::grants::clients::{Identity, Trust};
+            guard(&runtime.engine)?
+                .vault
+                .as_ref()
+                .context("VAULT_LOCKED")?;
+            let expected = if action == "mcp_client_add" {
+                Some(serde_json::from_value::<Identity>(
+                    args["identity"].clone(),
+                )?)
+            } else {
+                None
+            };
+            let path = if let Some(entry) = &expected {
+                std::path::PathBuf::from(&entry.path)
+            } else {
+                let dialog =
+                    rfd::FileDialog::new().set_title("选择启动 MCP 的程序 / Select the MCP host");
+                #[cfg(windows)]
+                let dialog = dialog.add_filter("Application", &["exe"]);
+                let Some(path) = dialog.pick_file() else {
+                    return Ok(Value::Null);
+                };
+                path
+            };
+            // 原生选择器和签名验证不占用核心锁。确认时重新验签，前端只能提交预览值供比对。
+            let identity = native::mcp_identity(None, &path).context("UNVERIFIED_CLIENT")?;
+            let mut state = guard(&runtime.engine)?;
+            if state.generation != generation || state.needs_lock() {
+                bail!("VAULT_LOCKED");
+            }
+            let v = state.vault.as_ref().context("VAULT_LOCKED")?;
+            if let Some(expected) = expected {
+                if identity != expected {
+                    bail!("CLIENT_CHANGED");
+                }
+                Trust::load(v)?.add(v, identity)?;
+                state.record_operation("mcp_client_add");
+                state.activity();
+                Value::Null
+            } else {
+                identity.check_candidate()?;
+                json!(identity)
+            }
+        }
         "mcp_remote_issue" => runtime.sync.remote_issue(&runtime.engine, args)?,
         "sync_status" | "sync_bind" | "sync_now" | "sync_unbind" | "relay_probe" | "devices"
         | "device_revoke" | "pair_start" | "pair_status" | "pair_poll" | "pair_requests"
@@ -577,38 +622,96 @@ pub fn run() {
             let engine = Arc::new(Mutex::new(engine));
             let core = engine.clone();
             let events = app.handle().clone();
-            let ipc = ipc::serve(ipc::socket_path(&root)?, move |token, tool, args| {
-                // 两阶段调度：短时持锁完成鉴权与解密，远程 SSH/HTTP 转发在锁外执行避免阻塞桌面界面。
-                let plan = {
-                    let mut state = guard(&core)?;
-                    let was_open = state.vault.is_some();
-                    let prepared = state.prepare_access(token, tool, args);
-                    if was_open && state.vault.is_none() {
-                        let _ = events.emit("locked", ());
-                    }
-                    prepared?
-                };
-                match plan {
-                    crate::grants::AccessPlan::Ready(val) => Ok(val),
-                    crate::grants::AccessPlan::Forward {
-                        grant_id,
-                        tool,
-                        target_summary,
-                        job,
-                    } => {
-                        let res = crate::forward::execute(job);
-                        let outcome = match &res {
-                            Ok(_) => "ok",
-                            Err(e) => crate::grants::audit_outcome(&e.to_string()),
-                        };
-                        if let Ok(state) = guard(&core) {
-                            state.record_forward_audit(&grant_id, tool, outcome, &target_summary);
-                        }
-                        res
-                    }
-                }
-            })?;
             let sync = Arc::new(SyncService::new());
+            let approvals_sync = sync.clone();
+            let bridge = std::env::current_exe()?
+                .with_file_name(format!("protoorigin-mcp{}", std::env::consts::EXE_SUFFIX))
+                .canonicalize()
+                .ok();
+            let ipc =
+                ipc::serve_with_peer(ipc::socket_path(&root)?, move |peer, token, tool, args| {
+                    use crate::grants::demand::Source;
+                    let identity = bridge
+                        .as_deref()
+                        .and_then(|path| native::mcp_identity(Some(peer), path));
+                    // 两阶段调度：短时持锁完成鉴权与解密，远程 SSH/HTTP 转发在锁外执行避免阻塞桌面界面。
+                    let (plan, instance, phone) = {
+                        let mut state = guard(&core)?;
+                        let was_open = state.vault.is_some();
+                        // 信任匹配与权限消费在同一把锁下完成，避免移除后旧身份继续申请。
+                        let source = if let (Some(v), Some(identity)) = (&state.vault, identity) {
+                            let source = crate::grants::clients::Trust::load(v)?
+                                .resolve(&identity, peer.pid);
+                            state
+                                .approvals
+                                .observed
+                                .insert(identity.path.clone(), identity);
+                            source
+                        } else {
+                            Source::Unknown(peer.pid)
+                        };
+                        let prepared = state.prepare_client_access(source, token, tool, args);
+                        if was_open && state.vault.is_none() {
+                            let _ = events.emit("locked", ());
+                        }
+                        let plan = prepared?;
+                        let vault = state.vault.as_ref().context("VAULT_LOCKED")?;
+                        let mut phone = None;
+                        if let crate::grants::AccessPlan::Ready(value) = &plan {
+                            if value.get("sync_seconds").is_some() {
+                                let policy = crate::grants::load_policy(vault)?.on_demand;
+                                if let Some(peer) = policy.phone {
+                                    let id =
+                                        value["approval_id"].as_str().context("INVALID_REQUEST")?;
+                                    if let Some(view) = state.approvals.view(id) {
+                                        phone = Some((peer, view));
+                                    }
+                                }
+                            }
+                        }
+                        (plan, vault.instance.clone(), phone)
+                    };
+                    if let Some((peer, view)) = phone {
+                        let (sync, engine, app) =
+                            (approvals_sync.clone(), core.clone(), events.clone());
+                        thread::spawn(move || {
+                            if sync.mobile_approval(&engine, &app, peer, view).is_err() {
+                                let _ = app.emit("mcp-phone-unavailable", ());
+                            }
+                        });
+                    }
+                    match plan {
+                        crate::grants::AccessPlan::Ready(val) => {
+                            if val.get("sync_seconds").is_some() {
+                                show_main_window(&events);
+                                events.emit("mcp-approval", ())?;
+                            }
+                            Ok(val)
+                        }
+                        crate::grants::AccessPlan::Forward {
+                            grant_id,
+                            tool,
+                            target_summary,
+                            job,
+                        } => {
+                            let res = crate::forward::execute(job);
+                            let outcome = match &res {
+                                Ok(_) => "ok",
+                                Err(e) => crate::grants::audit_outcome(&e.to_string()),
+                            };
+                            if let Ok(state) = guard(&core) {
+                                state.record_forward_audit(
+                                    &instance,
+                                    &grant_id,
+                                    tool,
+                                    outcome,
+                                    &target_summary,
+                                );
+                            }
+                            res
+                        }
+                    }
+                })?;
             let (wake, signals) = mpsc::sync_channel(1);
             background_sync(app.handle().clone(), engine.clone(), sync.clone(), signals);
             let screen = engine.clone();

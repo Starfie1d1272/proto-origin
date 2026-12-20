@@ -17,6 +17,21 @@ class VaultTest {
         e.copy(name = "服务端", fields = e.fields.map { it.copy(value = if (it.secret) "hiddenXYZ" else "visible") })
     }
 
+    @Test fun demandApprovalBindsScopeAndTime() {
+        val request = json.decodeFromString<DemandApproval>(
+            """{"client":"Codex","tool":"forward_http","summary":"GET /issues","scopes":["exact","method"],"max_minutes":15,"cooldown":60}"""
+        )
+        val approved = request.decision(true, 5, "method", null)
+        assertEquals("\"approval_decision\"", approved["kind"].toString())
+        assertEquals("\"method\"", approved["scope"].toString())
+        assertEquals("5", approved["minutes"].toString())
+        val denied = request.decision(false, 0, "exact", 300)
+        assertEquals("\"once\"", denied["scope"].toString())
+        assertEquals("300", denied["cooldown"].toString())
+        assertThrows(IllegalArgumentException::class.java) { request.decision(true, 16, "exact", null) }
+        assertThrows(IllegalArgumentException::class.java) { request.decision(true, 5, "site", null) }
+    }
+
     @Test fun loginClipboardPreservesValuesAndOmitsOtherFields() {
         val login = Entry(kind = "login", name = "Example", notes = "private", fields = listOf(
             Field("password", "密码", "secret", "  fixture! "),

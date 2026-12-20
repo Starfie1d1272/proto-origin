@@ -1,11 +1,29 @@
 import CryptoKit
 import Foundation
 
+struct DemandApproval: Decodable {
+    let client: String
+    let tool: String
+    let summary: String
+    let max_minutes: Int
+    let scopes: [String]
+    let cooldown: Int
+
+    func decision(approved: Bool, minutes: Int, scope: String, denialSeconds: Int?) throws -> [String: Any] {
+        let seconds = denialSeconds ?? cooldown
+        guard minutes >= 0, minutes <= max_minutes, minutes == 0 || scopes.contains(scope),
+              seconds >= cooldown, seconds <= 3600 else { throw VaultError("授权范围已失效") }
+        return ["kind": "approval_decision", "approved": approved, "minutes": minutes,
+                "scope": minutes == 0 ? "once" : scope, "cooldown": seconds]
+    }
+}
+
 struct PendingApproval: Identifiable {
     let id: String
     let device: SyncDevice
     let summary: String
     let expires: Int64
+    var demand: DemandApproval?
     var sourceDevice: String { device.name }
 }
 
@@ -73,14 +91,18 @@ extension VaultViewModel {
         } catch { showToast(error.localizedDescription) }
     }
 
-    func resolveApproval(_ request: PendingApproval, approved: Bool) async {
+    func resolveApproval(_ request: PendingApproval, approved: Bool, minutes: Int = 0, scope: String = "once", cooldown: Int? = nil) async {
         let current = generation
         do {
             if approved { _ = try await bioAuth.evaluateFaceID(reason: "批准桌面端 MCP 授权") }
             guard current == generation, payload.remoteApprovalEnabled,
                   pendingApprovals.contains(where: { $0.id == request.id }),
                   request.expires > Int64(Date().timeIntervalSince1970) else { throw VaultError("审批请求已失效") }
-            try await sendSignal(["kind": "decision", "approved": approved], to: request.device, thread: request.id)
+            var reply: [String: Any] = ["kind": "decision", "approved": approved]
+            if let demand = request.demand {
+                reply = try demand.decision(approved: approved, minutes: minutes, scope: scope, denialSeconds: cooldown)
+            }
+            try await sendSignal(reply, to: request.device, thread: request.id)
             pendingApprovals.removeAll { $0.id == request.id }
             showToast("已向桌面端发送审批结果")
         } catch { if current == generation { showToast(error.localizedDescription) } }
@@ -105,7 +127,7 @@ extension VaultViewModel {
         pendingApprovals.removeAll { $0.expires <= now }
         remoteGrants.removeAll { ($0.expires ?? .max) <= now }
         do {
-            if refresh { try await sendSignal(["kind": "list"], to: peer) }
+            if refresh { try await sendSignal(["kind": "list", "on_demand": 1], to: peer) }
             let raw = try await relay.request(endpoint: payload.relayEndpoint, path: "/signals/receive", method: "POST",
                                               session: session, body: [:], pinnedCertSHA256: payload.trustedRelayCertSHA256)
             guard current == generation, payload.remoteApprovalEnabled, linkedDesktop == peer else { return }
@@ -117,6 +139,8 @@ extension VaultViewModel {
                     let status: String
                 }
                 let kind: String
+                let id: String?
+                let request: DemandApproval?
                 let summary: String?
                 let grants: [Grant]?
             }
@@ -124,6 +148,14 @@ extension VaultViewModel {
                 let clear = try signal.open(session: session, peer: peer)
                 let message = try JSONDecoder().decode(Message.self, from: clear)
                 switch message.kind {
+                case "approval_request":
+                    guard let request = message.request, !request.scopes.isEmpty, (0...60).contains(request.max_minutes)
+                    else { throw VaultError("缺少按需授权范围") }
+                    pendingApprovals.append(PendingApproval(id: signal.id, device: peer,
+                        summary: request.summary, expires: signal.expires, demand: request))
+                    showToast("设备与联动中有待审批的 MCP 请求")
+                case "approval_closed":
+                    pendingApprovals.removeAll { $0.id == message.id && $0.device == peer }
                 case "approval":
                     guard let summary = message.summary else { throw VaultError("缺少审批范围") }
                     pendingApprovals.append(PendingApproval(id: signal.id, device: peer, summary: summary, expires: signal.expires))

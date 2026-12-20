@@ -22,9 +22,17 @@ use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY};
 
 #[link(name = "protoorigin_ipc", kind = "static")]
 #[link(name = "advapi32")]
+#[link(name = "wintrust")]
+#[link(name = "crypt32")]
 extern "C" {
+    fn po_stdio_owner() -> u32;
+    fn GetNamedPipeClientProcessId(pipe: RawHandle, pid: *mut u32) -> i32;
     fn po_create_pipe(path: *const u16, pipe: *mut RawHandle) -> u32;
     fn po_check_pipe_owner(pipe: *mut c_void) -> u32;
+}
+
+pub(super) fn stdio_owner() -> u32 {
+    unsafe { po_stdio_owner() }
 }
 
 pub fn socket_path(root: &Path) -> Result<PathBuf> {
@@ -59,9 +67,9 @@ async fn read_frame(stream: impl AsyncRead + Unpin) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub fn serve(
+pub fn serve_with_peer(
     path: PathBuf,
-    callback: impl Fn(&str, &str, &Value) -> Result<Value> + Send + Sync + 'static,
+    callback: impl Fn(LocalPeer, &str, &str, &Value) -> Result<Value> + Send + Sync + 'static,
 ) -> Result<IpcServer> {
     let runtime = Builder::new_current_thread().enable_all().build()?;
     let pipe = {
@@ -88,7 +96,19 @@ pub fn serve(
                     Ok(Ok(())) => {}
                 }
                 let _ = timeout(Duration::from_secs(130), async {
-                    let reply = response(read_frame(&mut pipe).await, &callback);
+                    let mut pid = 0;
+                    if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+                        pid = 0;
+                    }
+                    let frame = read_frame(&mut pipe).await;
+                    let stdio_owner = frame
+                        .as_ref()
+                        .ok()
+                        .and_then(|v| v["stdio_owner"].as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or_default();
+                    let peer = LocalPeer { pid, stdio_owner };
+                    let reply = response(frame, &|t, name, args| callback(peer, t, name, args));
                     let mut bytes = serde_json::to_vec(&reply)?;
                     bytes.push(b'\n');
                     pipe.write_all(&bytes).await?;

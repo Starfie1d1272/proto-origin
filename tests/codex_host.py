@@ -15,12 +15,13 @@ def main():
         home = Path(directory)
         workspace = home / 'empty-workspace'
         workspace.mkdir()
+        demand = os.environ.get("PROTOORIGIN_QA_DEMAND") == "1"
         configuration = (
             '[analytics]\nenabled = false\n'
             '[mcp_servers.protoorigin_qa]\n'
             f'command = {json.dumps(os.environ["PROTOORIGIN_MCP_BIN"])}\n'
             'env_vars = ["PROTOORIGIN_HOME", "PROTOORIGIN_MCP_TOKEN"]\n'
-            'enabled_tools = ["list_authorized_items", "read_fields"]\n'
+            'enabled_tools = ["list_authorized_items", "read_fields", "get_approval_status"]\n'
         )
         (home / 'config.toml').write_text(configuration, encoding='utf-8')
         environment = {key: os.environ[key] for key in ('PATH', 'HOME', 'TMPDIR', 'PROTOORIGIN_HOME', 'PROTOORIGIN_MCP_TOKEN') if key in os.environ}
@@ -66,7 +67,7 @@ def main():
                 assert server['runtimeStatus'] == 'connected', server['runtimeStatus']
                 assert server['serverInfo']['name'] == 'protoorigin'
                 tools = {tool['name'] for tool in server['tools'].values()}
-                assert tools == {'list_authorized_items', 'read_fields'}, tools
+                assert tools == {'list_authorized_items', 'read_fields', 'get_approval_status'}, tools
                 def tool(name, args):
                     response = request('mcpServer/tool/call', {'threadId': thread_id, 'server': 'protoorigin_qa', 'tool': name, 'arguments': args})
                     body = json.loads(next(content['text'] for content in response['content'] if content['type'] == 'text'))
@@ -74,6 +75,28 @@ def main():
                 listed, inventory = tool('list_authorized_items', {})
                 assert not listed.get('isError')
                 assert len(inventory['items']) == 1
+                if demand:
+                    assert inventory["mode"] == "on_demand"
+                    args = {"item_ref": inventory["items"][0]["item_ref"], "field_ids": ["service"]}
+                    call, first = tool("read_fields", args)
+                    assert not call.get("isError") and first["status"] == "pending"
+                    approval = {"approval_id": first["approval_id"]}
+                    print(json.dumps(approval), flush=True)
+                    assert sys.stdin.readline().strip() == "approved"
+                    _, state = tool("get_approval_status", approval)
+                    assert state["status"] == "approved"
+                    call, actual = tool("read_fields", {**args, **approval})
+                    assert not call.get("isError") and actual["fields"]["service"]["value"] == "synthetic-api"
+                    call, used = tool("read_fields", {**args, **approval})
+                    assert call["isError"] and used["error"] == "APPROVAL_USED"
+                    # 在同一授权窗口内由新任务重新连接，不复用之前的申请编号。
+                    thread = request("thread/start", {"cwd": str(workspace), "approvalPolicy": "never",
+                                                     "sandbox": "read-only", "ephemeral": True})
+                    thread_id = thread["thread"]["id"]
+                    call, reused = tool("read_fields", args)
+                    assert not call.get("isError") and reused["fields"]["service"]["value"] == "synthetic-api"
+                    print('{"phase":"reused"}', flush=True)
+                    return
                 assert inventory['items'][0]['field_ids'] == ['token']
                 assert 'name' not in inventory['items'][0]
                 args = {'item_ref': inventory['items'][0]['item_ref'], 'field_ids': ['token']}
@@ -100,7 +123,8 @@ def main():
                     process.wait()
                 error_log.seek(0)
                 errors = error_log.read()
-                assert os.environ['PROTOORIGIN_MCP_TOKEN'] not in errors, 'Codex diagnostic log leaked authorization token'
+                if not demand:
+                    assert os.environ['PROTOORIGIN_MCP_TOKEN'] not in errors, 'Codex diagnostic log leaked authorization token'
 
 
 if __name__ == '__main__':

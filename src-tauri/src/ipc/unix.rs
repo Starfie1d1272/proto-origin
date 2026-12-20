@@ -44,9 +44,9 @@ impl Drop for IpcServer {
     }
 }
 
-pub fn serve(
+pub fn serve_with_peer(
     path: PathBuf,
-    callback: impl Fn(&str, &str, &Value) -> Result<Value> + Send + Sync + 'static,
+    callback: impl Fn(LocalPeer, &str, &str, &Value) -> Result<Value> + Send + Sync + 'static,
 ) -> Result<IpcServer> {
     if path.exists() {
         if UnixStream::connect(&path).is_ok() {
@@ -74,7 +74,24 @@ pub fn serve(
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
                         let request = read_frame(&mut BufReader::new(&stream));
-                        let response = response(request, callback.as_ref());
+                        // 仅信任内核提供的对端身份，工具参数中的名称不能作为授权依据。
+                        use std::os::fd::AsRawFd;
+                        let mut pid: libc::pid_t = 0;
+                        let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
+                        let ok = unsafe {
+                            libc::getsockopt(
+                                stream.as_raw_fd(),
+                                libc::SOL_LOCAL,
+                                libc::LOCAL_PEERPID,
+                                (&mut pid as *mut libc::pid_t).cast(),
+                                &mut size,
+                            )
+                        };
+                        let peer = LocalPeer {
+                            pid: if ok == 0 && pid > 0 { pid as u32 } else { 0 },
+                        };
+                        let response =
+                            response(request, &|t, name, args| callback(peer, t, name, args));
                         if let Ok(mut bytes) = serde_json::to_vec(&response) {
                             bytes.push(b'\n');
                             let _ = stream.write_all(&bytes);

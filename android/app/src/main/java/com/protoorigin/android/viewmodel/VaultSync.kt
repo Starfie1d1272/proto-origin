@@ -227,10 +227,15 @@ class VaultSync(private val vm: VaultViewModel, private val scope: CoroutineScop
         }
     }
 
-    fun approve(activity: FragmentActivity, request: SignalMessage, yes: Boolean) {
+    fun approve(activity: FragmentActivity, request: SignalMessage, yes: Boolean,
+                minutes: Int = 0, grantScope: String = "once", cooldown: Int? = null) {
         val action = {
             if (!data.approvals || request !in pending || request.expires <= now()) vm.notifyUser("审批请求已失效")
-            else send(buildJsonObject { put("kind","decision"); put("approved",yes) }, request.id)
+            else {
+                val reply = request.demand?.decision(yes, minutes, grantScope, cooldown)
+                    ?: buildJsonObject { put("kind", "decision"); put("approved", yes) }
+                send(reply, request.id)
+            }
         }
         if (yes) vm.authenticate(activity, "批准桌面端 MCP 授权") { action() } else action()
     }
@@ -252,14 +257,18 @@ class VaultSync(private val vm: VaultViewModel, private val scope: CoroutineScop
             receiving = true
             try {
                 val messages = withContext(Dispatchers.IO) {
-                    if (refresh) client.send(buildJsonObject { put("kind","list") }, peer, session)
+                    if (refresh) client.send(buildJsonObject { put("kind","list"); put("on_demand", 1) }, peer, session)
                     client.receive(peer, session)
                 }
                 if (peer != vm.linked || !data.approvals) return@launch
                 for (message in messages) {
                     when (message.payload["kind"]?.jsonPrimitive?.content) {
-                        "approval" -> {
-                            check(!message.payload["summary"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) { "缺少审批范围" }
+                        "approval_closed" -> {
+                            val closed = message.payload["id"]?.jsonPrimitive?.content
+                            pending = pending.filterNot { it.id == closed }
+                        }
+                        "approval_request", "approval" -> {
+                            check(!(message.demand?.summary ?: message.payload["summary"]?.jsonPrimitive?.contentOrNull).isNullOrBlank()) { "缺少审批范围" }
                             pending = (pending + message).distinctBy { it.id }
                             vm.notifyUser("设备与联动中有待审批的 MCP 请求")
                         }

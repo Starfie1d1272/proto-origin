@@ -421,8 +421,11 @@ impl SyncService {
             self.run(engine, action, args)
         };
         if let Err(error) = &result {
-            if let Ok(e) = lock(engine) {
+            if let Ok(mut e) = lock(engine) {
                 if e.generation == generation {
+                    if error.to_string() == "DEVICE_REVOKED" {
+                        e.approvals.disconnect_mobile(None);
+                    }
                     if let Some(v) = &e.vault {
                         let _ = vault::set_meta(&v.conn, "sync_message", &error.to_string());
                     }
@@ -518,10 +521,12 @@ impl SyncService {
             let v = e.vault.as_mut().context("请先解锁密钥库")?;
             let tx = v.conn.transaction()?;
             tx.execute("DELETE FROM meta WHERE key IN ('relay_url','device_id','device_fp','epoch','cursor','sync_inflight','last_success','sync_message','reconcile')",[])?;
+            tx.execute("DELETE FROM meta WHERE key LIKE 'pair-decision/%'", [])?;
             tx.execute("DELETE FROM pending", [])?;
             tx.execute("DELETE FROM conflicts", [])?;
             vault::set_meta(&tx, "sync_rebind", "1")?;
             tx.commit()?;
+            e.approvals.disconnect_mobile(None);
             return Ok(Value::Null);
         }
         match action {
@@ -563,8 +568,7 @@ impl SyncService {
             "device_revoke" => {
                 let b = self.bound(engine)?;
                 let client = crate::native::relay_client(&b.url)?;
-                let id = text(args, "id")?;
-                Uuid::parse_str(id)?;
+                let id = Uuid::parse_str(text(args, "id")?)?.to_string();
                 let result = request(
                     &client,
                     &b.url,
@@ -577,7 +581,17 @@ impl SyncService {
                 let mut e = lock(engine)?;
                 let v = current(&mut e, &b)?;
                 if id == b.identity.id {
-                    vault::set_meta(&v.conn, "sync_message", "DEVICE_REVOKED")?;
+                    v.conn
+                        .execute("DELETE FROM meta WHERE key LIKE 'pair-decision/%'", [])?;
+                    let status = vault::set_meta(&v.conn, "sync_message", "DEVICE_REVOKED");
+                    e.approvals.disconnect_mobile(None);
+                    status?;
+                } else {
+                    v.conn.execute(
+                        "DELETE FROM meta WHERE key=?1",
+                        [format!("pair-decision/{id}")],
+                    )?;
+                    e.approvals.disconnect_mobile(Some(&id));
                 }
                 Ok(result)
             }

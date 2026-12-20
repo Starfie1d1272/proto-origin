@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 def main():
@@ -28,7 +29,7 @@ def main():
         path.chmod(0o600)
         server.listen()
         server.settimeout(0.2)
-        state = {"error": None, "stopped": False, "calls": []}
+        state = {"error": None, "body": None, "stopped": False, "calls": []}
 
         def desktop():
             while not state["stopped"]:
@@ -40,10 +41,19 @@ def main():
                     request = json.loads(incoming.readline())
                     state["calls"].append(request)
                     assert request["token"] in ("SYNTHETIC-TEST-ONLY", "po_dynamic_code_fixture", "")
-                    if not request["token"]:
+                    if state.get("synchronous"):
+                        if request["tool"] == "get_approval_status":
+                            response = {"ok": {"status": "approved", "approval_id": "fast"}}
+                        elif "approval_id" in request["args"]:
+                            response = {"ok": {"fixture": "executed"}}
+                        else:
+                            response = {"ok": {"status": "pending", "approval_id": "fast", "sync_seconds": 2}}
+                    elif not request["token"]:
                         response = {"error": "AUTH_INVALID"}
                     elif state["error"]:
                         response = {"error": state["error"]}
+                    elif state["body"] is not None:
+                        response = {"ok": state["body"]}
                     else:
                         response = {"ok": {"items": [{"item_ref": "test-item", "field_ids": ["token"]}]}}
                     connection.sendall((json.dumps(response) + "\n").encode())
@@ -80,7 +90,16 @@ def main():
                 "read_fields",
                 "forward_ssh",
                 "forward_http",
+                "get_approval_status",
             }
+            tool_schemas = {tool["name"]: tool["inputSchema"] for tool in tools}
+            approval_schema = tool_schemas["get_approval_status"]
+            assert approval_schema["properties"]["approval_id"]["type"] == "string"
+            assert "approval_id" in approval_schema["required"]
+            for name in ("list_authorized_items", "read_fields", "forward_ssh", "forward_http"):
+                assert tool_schemas[name]["properties"]["approval_id"]["type"] == "string"
+                assert "approval_id" not in tool_schemas[name].get("required", [])
+            assert "on_demand" in tool_schemas["list_authorized_items"]["properties"]["scope"]["enum"]
             result = rpc("tools/call", {"name": "list_authorized_items", "arguments": {}})["result"]
             assert not result["isError"]
             assert json.loads(result["content"][0]["text"])["items"][0]["item_ref"] == "test-item"
@@ -93,15 +112,73 @@ def main():
                 "SECRET_ISOLATED",
                 "FORWARD_DISABLED",
                 "HOST_NOT_ALLOWED",
+                "APPROVAL_USED",
+                "APPROVAL_CANCELLED",
+                "APPROVAL_EXPIRED",
+                "APPROVAL_DENIED",
             ]:
                 state["error"] = error
                 result = rpc("tools/call", {"name": "read_fields", "arguments": {"item_ref": "test-item", "field_ids": ["token"]}})["result"]
                 assert result["isError"] and json.loads(result["content"][0]["text"])["error"] == error
             state["error"] = None
+            # 待审批是未执行状态，桥接必须原样返回申请编号，不能误报为执行成功或错误。
+            pending = {"status": "pending", "approval_id": "synthetic-request", "expires_in": 75, "retry_after": 3}
+            state["body"] = pending
+            expanded_query = {"query": "synthetic-server", "scope": "on_demand"}
+            result = rpc("tools/call", {"name": "list_authorized_items", "arguments": expanded_query})["result"]
+            assert not result["isError"]
+            assert json.loads(result["content"][0]["text"]) == pending
+            assert state["calls"][-1]["args"] == expanded_query
+            state["body"] = {"status": "approved", "approval_id": pending["approval_id"]}
+            result = rpc("tools/call", {"name": "get_approval_status", "arguments": {"approval_id": pending["approval_id"]}})["result"]
+            assert not result["isError"]
+            assert json.loads(result["content"][0]["text"]) == state["body"]
+            assert state["calls"][-1]["tool"] == "get_approval_status"
+            assert state["calls"][-1]["args"] == {"approval_id": pending["approval_id"]}
+            state["body"] = {"items": [{"item_ref": "test-item"}]}
+            retried_query = {**expanded_query, "approval_id": pending["approval_id"]}
+            result = rpc("tools/call", {"name": "list_authorized_items", "arguments": retried_query})["result"]
+            assert not result["isError"]
+            assert json.loads(result["content"][0]["text"]) == state["body"]
+            assert state["calls"][-1]["args"] == retried_query
+            state["body"] = None
             assert rpc("tools/call", {"name": "delete_everything", "arguments": {}})["error"]["code"] == -32602
             assert rpc("resources/list")["error"]["code"] == -32601
             assert rpc("ping")["result"] == {}
-            assert len(state["calls"]) == 9
+            assert len(state["calls"]) == 16
+            state["synchronous"] = True
+            call = {"name": "forward_ssh", "arguments": {"item_ref": "test-item", "command": "fixture"}}
+            fast = rpc("tools/call", call)["result"]
+            assert json.loads(fast["content"][0]["text"]) == {"fixture": "executed"}
+            assert [q["tool"] for q in state["calls"][-3:]] == ["forward_ssh", "get_approval_status", "forward_ssh"]
+            assert state["calls"][-1]["args"] == {**call["arguments"], "approval_id": "fast"}
+            # 取消通知抵达时必须清除申请，原命令不得继续执行或再返回成功。
+            for message in ({"id":"cancel-me","method":"tools/call","params":call},
+                            {"method":"notifications/cancelled","params":{"requestId":"cancel-me"}}):
+                bridge.stdin.write((json.dumps({"jsonrpc":"2.0", **message})+"\n").encode())
+            bridge.stdin.flush()
+            assert rpc("ping")["result"] == {}
+            assert state["calls"][-1]["args"] == {"approval_id":"fast", "cancel":True}
+            # 后续消息不能重置轮询时间。正在排队的调用也必须响应取消。
+            for message in ({"id":"busy","method":"tools/call","params":call},
+                            {"id":"queued","method":"tools/call","params":call},
+                            {"method":"notifications/cancelled","params":{"requestId":"queued"}}):
+                bridge.stdin.write((json.dumps({"jsonrpc":"2.0", **message})+"\n").encode())
+            until = time.monotonic() + 1.5
+            while time.monotonic() < until:
+                bridge.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+                bridge.stdin.flush()
+                if selector.select(0.05):
+                    break
+            else:
+                raise AssertionError("notifications starved approval polling")
+            assert json.loads(bridge.stdout.readline())["id"] == "busy"
+            assert rpc("ping")["result"] == {}
+            assert len(state["calls"]) == 24
+            for invalid in ["", "  ", None, 42]:
+                assert rpc("tools/call", {"name":"list_authorized_items","arguments":{"auth_code":invalid}})["error"]["code"] == -32602
+            assert len(state["calls"]) == 24
+            state["synchronous"] = False
             bridge.stdin.close()
             assert bridge.wait(timeout=5) == 0
             assert bridge.stderr.read() == b""
@@ -116,14 +193,14 @@ def main():
             missing_call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_authorized_items", "arguments": {}}}
             result = subprocess.run([binary], input=(json.dumps(missing_call) + "\n").encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=missing_env, timeout=5, check=True)
             assert json.loads(json.loads(result.stdout)["result"]["content"][0]["text"])["error"] == "AUTH_INVALID"
-            assert len(state["calls"]) == 10 and state["calls"][-1]["token"] == "", "missing token must reach core for audit"
+            assert len(state["calls"]) == 25 and state["calls"][-1]["token"] == "", "missing token must reach core for audit"
             dynamic_call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_authorized_items", "arguments": {"auth_code": "po_dynamic_code_fixture", "query": "server"}}}
             result = subprocess.run([binary], input=(json.dumps(dynamic_call) + "\n").encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=missing_env, timeout=5, check=True)
             assert not json.loads(result.stdout)["result"]["isError"]
             assert state["calls"][-1]["token"] == "po_dynamic_code_fixture"
             assert "auth_code" not in state["calls"][-1]["args"]
             assert state["calls"][-1]["args"]["query"] == "server"
-            print("PASS: four protocol versions + fallback, dynamic auth_code + missing-token IPC audit forwarding, notifications, four MCP tools, isolation/forwarding/lock/expiry/revocation errors, unknown tools, clean stdout and shutdown")
+            print("PASS: four protocol versions + fallback, dynamic auth_code + missing-token IPC audit forwarding, notifications, five MCP tools, pending approval + status query + approved resubmission, approval lifecycle errors, isolation/forwarding/lock/expiry/revocation errors, unknown tools, clean stdout and shutdown")
         finally:
             if bridge.poll() is None:
                 bridge.kill()

@@ -88,9 +88,15 @@ fn send(
 }
 
 // 只接受由本机实际核对并批准的设备。中继返回的公钥本身不是信任依据。
-fn trusted_peer(engine: &Arc<Mutex<Engine>>, b: &Bound, id: &str) -> Result<String> {
-    let mut state = lock(engine)?;
-    let vault = current(&mut state, b)?;
+fn trusted_peer(state: &mut Engine, b: &Bound, id: &str) -> Result<String> {
+    let vault = current(state, b)?;
+    if meta(vault, "device_id")?.as_deref() != Some(&b.identity.id)
+        || meta(vault, "epoch")?.as_deref() != Some(&b.epoch)
+        || meta(vault, "relay_url")?.as_deref() != Some(&b.url)
+        || meta(vault, "sync_message")?.as_deref() == Some("DEVICE_REVOKED")
+    {
+        bail!("中继绑定已变化");
+    }
     let raw = meta(vault, &format!("pair-decision/{id}"))?.context("该设备未由此终端批准")?;
     let decision: Value = serde_json::from_str(&raw)?;
     if decision["approve"] != true {
@@ -100,12 +106,120 @@ fn trusted_peer(engine: &Arc<Mutex<Engine>>, b: &Bound, id: &str) -> Result<Stri
 }
 
 impl SyncService {
+    // 新版手机通过原有的授权列表刷新声明支持范围选择。旧版仍只处理手动签发。
+    pub(crate) fn mobile_approval(
+        &self,
+        engine: &Arc<Mutex<Engine>>,
+        app: &AppHandle,
+        peer: Value,
+        view: Value,
+    ) -> Result<()> {
+        let b = self.bound(engine)?;
+        let client = crate::native::relay_client(&b.url)?;
+        let peer: Peer = serde_json::from_value(peer)?;
+        let expected = trusted_peer(&mut *lock(engine)?, &b, &peer.id)?;
+        if fingerprint(&peer.sign_pk, &peer.box_pk)? != expected {
+            bail!("FINGERPRINT_MISMATCH");
+        }
+        let key = PublicKey::from(bytes32(&peer.box_pk)?);
+        let id = text(&view, "id")?;
+        let expires = view["expires"].as_i64().context("INVALID_REQUEST")?;
+        loop {
+            {
+                let mut state = lock(engine)?;
+                current(&mut state, &b)?;
+                if !state.approvals.waiting(id) {
+                    return Ok(());
+                }
+                if state.approvals.mobile_peers.contains(&peer.id) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // 单条中继信号的密文上限是 64 KiB。超长命令只在桌面核对，不能截断后让手机批准。
+        if serde_json::to_vec(&view)?.len() > 63 * 1024 {
+            bail!("APPROVAL_TOO_LARGE");
+        }
+        let challenge = send(
+            &client,
+            &b,
+            &peer.id,
+            key.clone(),
+            &json!({"kind":"approval_request","request":view}),
+            expires,
+        )?;
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if !lock(engine)?.approvals.waiting(id) {
+                break;
+            }
+            let raw = match request(
+                &client,
+                &b.url,
+                Method::POST,
+                "/signals/receive",
+                Some(&b.identity),
+                Some(&json!({"thread":challenge})),
+                None,
+            ) {
+                Ok(raw) => raw,
+                Err(e) if e.to_string() == "DEVICE_REVOKED" || e.to_string() == "AUTH_INVALID" => {
+                    return Err(e)
+                }
+                Err(_) => {
+                    eprintln!("ProtoOrigin: phone approval poll failed, retrying before expiry");
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+            };
+            let replies: Vec<Signal> = serde_json::from_value(raw)?;
+            let Some(reply) = replies.into_iter().find(|r| r.sender == peer.id) else {
+                continue;
+            };
+            let (mut answer, _) = reply.open(&b, &expected, &challenge)?;
+            if answer["kind"] != "approval_decision" {
+                bail!("INVALID_REQUEST");
+            }
+            let mut state = lock(engine)?;
+            if !state.approvals.waiting(id) || state.needs_lock() {
+                break;
+            }
+            // 验签在锁外完成，提交决定前必须在同一把锁内复核绑定和信任，防止在途回复跨越撤销。
+            if trusted_peer(&mut state, &b, &peer.id)? != expected {
+                bail!("FINGERPRINT_MISMATCH");
+            }
+            answer["id"] = json!(id);
+            let Engine {
+                vault, approvals, ..
+            } = &mut *state;
+            approvals.decide(
+                vault.as_ref().context("VAULT_LOCKED")?,
+                &answer,
+                &peer.id,
+                vault::now(),
+            )?;
+            drop(state);
+            app.emit("mcp-approval", ())?;
+            break;
+        }
+        send(
+            &client,
+            &b,
+            &peer.id,
+            key,
+            &json!({"kind":"approval_closed","id":challenge}),
+            vault::now() + 30,
+        )?;
+        Ok(())
+    }
+
     // 审批等待不持有同步锁或保险库锁，锁库、切库和中继解绑均使旧挑战失效。
     pub(crate) fn remote_issue(&self, engine: &Arc<Mutex<Engine>>, args: &Value) -> Result<Value> {
         let b = self.bound(engine)?;
         let client = crate::native::relay_client(&b.url)?;
         let peer: Peer = serde_json::from_value(args["peer"].clone())?;
-        let expected = trusted_peer(engine, &b, &peer.id)?;
+        let expected = trusted_peer(&mut *lock(engine)?, &b, &peer.id)?;
         let recipient = bytes32(&peer.box_pk)?;
         if device_fingerprint(&bytes32(&peer.sign_pk)?, &recipient) != expected {
             bail!("FINGERPRINT_MISMATCH");
@@ -161,8 +275,7 @@ impl SyncService {
                 bail!("手机未批准授权");
             }
             let mut state = lock(engine)?;
-            let vault = current(&mut state, &b)?;
-            if meta(vault, "device_id")?.as_deref() != Some(&b.identity.id)
+            if trusted_peer(&mut state, &b, &peer.id)? != expected
                 || state.needs_lock()
                 || vault::now() >= expires
             {
@@ -190,7 +303,7 @@ impl SyncService {
             None,
         )?;
         for packet in serde_json::from_value::<Vec<Signal>>(packets)? {
-            let expected = trusted_peer(engine, &b, &packet.sender)?;
+            let expected = trusted_peer(&mut *lock(engine)?, &b, &packet.sender)?;
             let (mut message, reply_key) = packet.open(&b, &expected, "")?;
             let kind = text(&message, "kind")?;
             let response = match kind {
@@ -231,9 +344,11 @@ impl SyncService {
                     if state.needs_lock() {
                         bail!("保险库已锁定");
                     }
-                    let vault = current(&mut state, &b)?;
-                    if meta(vault, "device_id")?.as_deref() != Some(&b.identity.id) {
+                    if trusted_peer(&mut state, &b, &packet.sender)? != expected {
                         bail!("中继绑定已变化");
+                    }
+                    if kind == "list" && message["on_demand"] == 1 {
+                        state.approvals.mobile_peers.insert(packet.sender.clone());
                     }
                     if kind != "list" {
                         let action = format!("mcp_{kind}");
@@ -265,6 +380,44 @@ impl SyncService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approvals_require_the_original_binding_and_current_pairing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut engine = Engine::new(root.path().to_owned())?;
+        let vault = Vault::prepare("isolated-binding-fixture")?.finish(root.path())?;
+        let mut binding = Bound {
+            generation: 0,
+            instance: vault.instance.clone(),
+            url: "https://relay.invalid".into(),
+            epoch: uuid(),
+            vault: vault.id.clone(),
+            identity: Identity::generate(uuid()),
+        };
+        let phone = Identity::generate(uuid());
+        let fingerprint = phone.fingerprint()?;
+        let key = format!("pair-decision/{}", phone.id);
+        vault::set_meta(&vault.conn, "device_id", &binding.identity.id)?;
+        vault::set_meta(&vault.conn, "relay_url", &binding.url)?;
+        vault::set_meta(&vault.conn, "epoch", &binding.epoch)?;
+        vault::set_meta(
+            &vault.conn,
+            &key,
+            &json!({"approve":true,"fingerprint":fingerprint}).to_string(),
+        )?;
+        engine.activate(vault)?;
+        binding.generation = engine.generation;
+        assert_eq!(trusted_peer(&mut engine, &binding, &phone.id)?, fingerprint);
+        let epoch = std::mem::replace(&mut binding.epoch, uuid());
+        assert!(trusted_peer(&mut engine, &binding, &phone.id).is_err());
+        binding.epoch = epoch;
+        let engine = Arc::new(Mutex::new(engine));
+        SyncService::new().command(&engine, "sync_unbind", &json!({"confirm":true}))?;
+        let mut state = lock(&engine)?;
+        assert!(meta(state.vault.as_ref().unwrap(), &key)?.is_none());
+        assert!(trusted_peer(&mut state, &binding, &phone.id).is_err());
+        Ok(())
+    }
 
     #[test]
     fn decisions_require_the_verified_peer_and_exact_challenge() -> Result<()> {

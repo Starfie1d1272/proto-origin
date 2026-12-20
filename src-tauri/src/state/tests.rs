@@ -623,6 +623,17 @@ fn mcp_config_preserves_platform_paths_and_only_exports_token_references() -> Re
             codex.lines().nth(3),
             Some("env_vars = [\"PROTOORIGIN_MCP_TOKEN\"]")
         );
+        let harness = mcp_config("deepseek_harness", bridge)?;
+        assert!(harness.starts_with("- insert:\n    - id: mcp-server-protoorigin\n"));
+        assert!(harness.contains("name: '@deepseek-ai/dsh-mcp-manager/server'"));
+        assert!(harness.contains("serverName: protoorigin\n        transport: stdio"));
+        let quoted = harness
+            .lines()
+            .find_map(|line| line.strip_prefix("        command: "))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<String>(quoted)?, bridge);
+        assert!(harness.contains("        args: []\n        toolCallTimeoutMs: 180000"));
+        assert!(!harness.contains("PROTOORIGIN_MCP_TOKEN"));
         for client in [
             "generic",
             "cherry",

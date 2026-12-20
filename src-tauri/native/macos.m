@@ -312,3 +312,50 @@ void po_touch_id_embed_stop(void) {
         stopEmbeddedTouchIdOnMain();
     });
 }
+
+#import <libproc.h>
+
+// 浏览文件时检查静态签名，接收请求时必须核对正在运行的直接父进程。
+// 两条路径都取系统签名信息中的主程序，支持选择 .app 和独立可执行文件。
+bool po_mcp_identity(uint32_t peer, const char *path, char *exe, char *identifier, char *team) {
+    @autoreleasepool {
+        SecCodeRef host = NULL;
+        SecStaticCodeRef code = NULL;
+        if (peer) {
+            char actual[PROC_PIDPATHINFO_MAXSIZE];
+            struct proc_bsdinfo info;
+            if (proc_pidpath(peer, actual, sizeof(actual)) <= 0 || strcmp(actual, path)
+                || proc_pidinfo(peer, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)
+                || info.pbi_uid != geteuid() || info.pbi_ppid <= 1) return false;
+            NSDictionary *attrs = @{(__bridge NSString *)kSecGuestAttributePid: @(info.pbi_ppid)};
+            if (SecCodeCopyGuestWithAttributes(NULL, (__bridge CFDictionaryRef)attrs,
+                    kSecCSDefaultFlags, &host) != errSecSuccess) return false;
+            if (SecCodeCopyStaticCode(host, kSecCSDefaultFlags, &code) != errSecSuccess) {
+                CFRelease(host);
+                return false;
+            }
+        } else {
+            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+            if (SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &code)
+                    != errSecSuccess) return false;
+        }
+        SecRequirementRef req = NULL;
+        CFDictionaryRef raw = NULL;
+        bool valid = SecRequirementCreateWithString(CFSTR("anchor apple generic"), kSecCSDefaultFlags, &req) == errSecSuccess
+            && (host ? SecCodeCheckValidity(host, kSecCSDefaultFlags, req)
+                     : SecStaticCodeCheckValidity(code, kSecCSCheckAllArchitectures, req)) == errSecSuccess
+            && SecCodeCopySigningInformation(code, kSecCSSigningInformation, &raw) == errSecSuccess;
+        if (req) CFRelease(req);
+        if (host) CFRelease(host);
+        CFRelease(code);
+        NSDictionary *details = CFBridgingRelease(raw);
+        if (!valid) return false;
+        NSURL *file = details[(__bridge NSString *)kSecCodeInfoMainExecutable];
+        NSString *name = details[(__bridge NSString *)kSecCodeInfoIdentifier];
+        NSString *signer = details[(__bridge NSString *)kSecCodeInfoTeamIdentifier];
+        return file.isFileURL && name.length && signer.length
+            && [file.path getCString:exe maxLength:4096 encoding:NSUTF8StringEncoding]
+            && [name getCString:identifier maxLength:1024 encoding:NSUTF8StringEncoding]
+            && [signer getCString:team maxLength:256 encoding:NSUTF8StringEncoding];
+    }
+}

@@ -76,6 +76,7 @@ pub struct Engine {
     pub root: PathBuf,
     pub vault: Option<Vault>,
     pub generation: u64,
+    pub(crate) approvals: grants::demand::Session,
     settings: DeviceSettings,
     last_activity: Instant,
     creation: Option<Creation>,
@@ -102,6 +103,22 @@ fn mcp_config(client: &str, bridge: &str) -> Result<String> {
         let command = serde_json::to_string(bridge)?;
         return Ok(format!(
             "[mcp_servers.protoorigin]\ncommand = {command}\nargs = []\nenv_vars = [\"PROTOORIGIN_MCP_TOKEN\"]\n"
+        ));
+    }
+    if client == "deepseek_harness" {
+        // 单独插入服务，避免覆盖用户的 servers 列表。超时覆盖同步审批和最长转发时间。
+        let command = serde_json::to_string(bridge)?;
+        return Ok(format!(
+            "- insert:
+    - id: mcp-server-protoorigin
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      config:
+        serverName: protoorigin
+        transport: stdio
+        command: {command}
+        args: []
+        toolCallTimeoutMs: 180000
+"
         ));
     }
     let config = match client {
@@ -203,6 +220,7 @@ impl Engine {
             root,
             vault,
             generation: 1,
+            approvals: Default::default(),
             settings,
             last_activity: Instant::now(),
             creation: None,
@@ -217,6 +235,9 @@ impl Engine {
         next.current = Some(vault.instance.clone());
         next.require_password = false;
         next.save(&self.root)?;
+        if self.settings.current.as_deref() != Some(&vault.instance) || self.vault.is_some() {
+            self.approvals = Default::default();
+        }
         self.settings = next;
         self.vault = Some(vault);
         self.creation = None;
@@ -229,6 +250,13 @@ impl Engine {
     }
     pub fn lock(&mut self) -> Result<()> {
         self.record_operation("lock");
+        // 策略损坏时也必须完成锁定，按默认规则清除所有短时授权。
+        let restore = self
+            .vault
+            .as_ref()
+            .and_then(|v| grants::load_policy(v).ok())
+            .is_some_and(|p| p.on_demand.enabled && p.on_demand.restore_after_unlock);
+        self.approvals.lock(restore);
         // 先释放解密材料，再持久化“下次需验证”。磁盘异常也不能保留已解锁会话。
         self.vault = None;
         self.creation = None;
@@ -259,6 +287,15 @@ impl Engine {
         tool: &str,
         args: &Value,
     ) -> Result<grants::AccessPlan> {
+        self.prepare_client_access(grants::demand::Source::Unknown(0), token, tool, args)
+    }
+    pub(crate) fn prepare_client_access(
+        &mut self,
+        source: grants::demand::Source,
+        token: &str,
+        tool: &str,
+        args: &Value,
+    ) -> Result<grants::AccessPlan> {
         if self.needs_lock() {
             self.lock()?;
         }
@@ -283,8 +320,9 @@ impl Engine {
             .ok()
             .map(PathBuf::from)
             .filter(|p| p.is_file());
-        grants::prepare_access(
+        self.approvals.prepare(
             vault,
+            source,
             token,
             tool,
             args,
@@ -293,14 +331,16 @@ impl Engine {
             askpass_bin,
         )
     }
-    pub fn record_forward_audit(
+    pub(crate) fn record_forward_audit(
         &self,
+        instance: &str,
         grant_id: &str,
         tool: &str,
         outcome: &str,
         detail: &str,
     ) {
-        if let Some(vault) = &self.vault {
+        // 远程操作返回前可能已经切库。结果必须只写回操作发起时的库。
+        if let Some(vault) = self.vault.as_ref().filter(|v| v.instance == instance) {
             grants::record_audit(
                 &vault.conn,
                 crate::vault::now(),
@@ -309,7 +349,7 @@ impl Engine {
                 outcome,
                 Some(detail),
             );
-        } else if let Some(instance) = &self.settings.current {
+        } else {
             if let Ok(path) = crate::vault::db_path(&self.root, instance) {
                 if let Ok(conn) = rusqlite::Connection::open_with_flags(
                     path,
@@ -341,7 +381,15 @@ impl Engine {
                     Ok(_) => "ok",
                     Err(e) => grants::audit_outcome(&e.to_string()),
                 };
-                self.record_forward_audit(&grant_id, tool, outcome, &target_summary);
+                if let Some(v) = &self.vault {
+                    self.record_forward_audit(
+                        &v.instance,
+                        &grant_id,
+                        tool,
+                        outcome,
+                        &target_summary,
+                    );
+                }
                 res
             }
         }
@@ -708,6 +756,7 @@ impl Engine {
         next.auto_instances.remove(&instance);
         next.touch_id_instances.remove(&instance);
         if deleting_current {
+            self.approvals = Default::default();
             next.current = remaining
                 .get(target_index)
                 .or_else(|| remaining.last())
@@ -795,6 +844,7 @@ impl Engine {
                     .and_then(|v| v["instance"].as_str())
                     .context("本机找不到所选库")?;
                 self.lock()?;
+                self.approvals = Default::default();
                 self.settings.current = Some(instance.into());
                 self.settings.save(&self.root)?;
                 Ok(Value::Null)
@@ -874,16 +924,50 @@ impl Engine {
                     Ok(json!(text))
                 }
             }
+            "mcp_clients" | "mcp_client_remove" | "mcp_client_restore" => {
+                let vault = self.vault.as_ref().context("VAULT_LOCKED")?;
+                let mut trust = grants::clients::Trust::load(vault)?;
+                if action != "mcp_clients" {
+                    let id = arg(args, "id")?;
+                    trust.change(vault, id, action == "mcp_client_restore")?;
+                    self.approvals.invalidate_client(id);
+                }
+                Ok(trust.list(&self.approvals.observed))
+            }
+            "mcp_approvals" | "mcp_decide" | "mcp_withdraw" => {
+                let vault = self.vault.as_ref().context("VAULT_LOCKED")?;
+                match action {
+                    "mcp_decide" => {
+                        self.approvals
+                            .decide(vault, args, "desktop", crate::vault::now())?
+                    }
+                    "mcp_withdraw" => self.approvals.revoke(vault, arg(args, "id")?)?,
+                    _ => {}
+                }
+                Ok(self.approvals.snapshot())
+            }
             "mcp_policy_get" | "mcp_policy_save" | "mcp_list" | "mcp_issue" | "mcp_revoke"
             | "mcp_pause" | "mcp_resume" | "mcp_delete" | "mcp_prune" | "audit" | "audit_clear" => {
                 let result =
                     grants::command(self.vault.as_mut().context("请先解锁密钥库")?, action, args)?;
+                if action == "mcp_policy_save"
+                    && (args.get("on_demand").is_some() || args.get("forward").is_some())
+                {
+                    // 配置切换后旧审批不能再扩大或恢复权限。
+                    self.approvals.clear_access();
+                }
                 if action == "mcp_issue" {
                     self.fresh_token_hash =
                         Some(Sha256::digest(arg(&result, "token")?.as_bytes()).into());
                 }
-                if matches!(action, "mcp_revoke" | "mcp_pause" | "mcp_delete" | "mcp_prune") {
+                if matches!(
+                    action,
+                    "mcp_revoke" | "mcp_pause" | "mcp_delete" | "mcp_prune"
+                ) {
                     self.fresh_token_hash = None;
+                    if action != "mcp_prune" {
+                        self.approvals.invalidate_grant(arg(args, "id")?);
+                    }
                 }
                 Ok(result)
             }
@@ -952,6 +1036,14 @@ impl Engine {
                 .context("请先解锁密钥库")?
                 .command(action, args),
         };
+        // 条目改动后即使又移回原分类，也不能恢复旧授权或此前的审批卡片。
+        if let Ok(value) = &result {
+            if matches!(action, "save" | "trash" | "trash_delete") {
+                if let Some(id) = value["id"].as_str().or_else(|| args["id"].as_str()) {
+                    self.approvals.invalidate_item(id);
+                }
+            }
+        }
         if result.is_ok()
             && matches!(
                 action,
@@ -967,6 +1059,8 @@ impl Engine {
                     | "change_password"
                     | "preferences"
                     | "mcp_policy_save"
+                    | "mcp_client_remove"
+                    | "mcp_client_restore"
                     | "mcp_issue"
                     | "mcp_revoke"
                     | "mcp_pause"

@@ -22,6 +22,7 @@ async def main():
                 'list_authorized_items',
                 'forward_ssh',
                 'forward_http',
+                'get_approval_status',
             }
             print(json.dumps({'ready': True, 'sdk': importlib.metadata.version('mcp'),
                               'protocol': initialized.protocolVersion, 'host_pid': os.getpid()}), flush=True)

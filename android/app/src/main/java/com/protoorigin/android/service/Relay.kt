@@ -66,7 +66,33 @@ class RelayFailure(val code: String, val status: Int, val remote: RemoteRecord? 
     }
 )
 class UntrustedCertificate(val host: String, val sha256: String) : Exception("请核对并信任中继证书指纹")
-data class SignalMessage(val id: String, val expires: Long, val payload: JsonObject)
+
+@Serializable
+data class DemandApproval(
+    val client: String, val tool: String, val summary: String,
+    val max_minutes: Int, val scopes: List<String>, val cooldown: Int
+) {
+    init {
+        require(max_minutes in 0..60 && scopes.isNotEmpty() && cooldown in 1..3600) { "无效的授权范围" }
+    }
+
+    fun decision(approved: Boolean, minutes: Int, scope: String, denialSeconds: Int?): JsonObject {
+        val seconds = denialSeconds ?: cooldown
+        require(minutes in 0..max_minutes && (minutes == 0 || scope in scopes) && seconds in cooldown..3600)
+        return buildJsonObject {
+            put("kind", "approval_decision")
+            put("approved", approved)
+            put("minutes", minutes)
+            put("scope", if (minutes == 0) "once" else scope)
+            put("cooldown", seconds)
+        }
+    }
+}
+
+data class SignalMessage(val id: String, val expires: Long, val payload: JsonObject) {
+    val demand = if (payload["kind"]?.jsonPrimitive?.content == "approval_request")
+        json.decodeFromJsonElement<DemandApproval>(payload.getValue("request")) else null
+}
 
 @Serializable
 private data class ChangesPage(val changes: List<RemoteRecord>, val cursor: String, val more: Boolean,

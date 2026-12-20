@@ -1,0 +1,818 @@
+use super::*;
+
+const CODEX: Source = Source::Client("Codex");
+const OTHER: Source = Source::Client("Antigravity");
+
+struct Setup {
+    root: tempfile::TempDir,
+    vault: Vault,
+    session: Session,
+    now: i64,
+    id: String,
+}
+
+impl Setup {
+    fn new() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let mut vault = Vault::prepare("isolated-approval-tests")?.finish(root.path())?;
+        init(&vault.conn)?;
+        let id = vault.command(
+            "save",
+            &json!({"item":{"name":"integration","kind":"token","notes":"private-note","fields":[
+                {"id":"token","label":"Token","mode":"secret","value":"private-qa-value"},
+                {"id":"service","label":"Service","mode":"text","value":"synthetic-api"},
+                {"id":"url","label":"URL","mode":"text","value":"https://qa.invalid"}
+            ]}}),
+        )?["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        Ok(Self {
+            root,
+            vault,
+            id,
+            session: Session::default(),
+            now: crate::vault::now(),
+        })
+    }
+    fn enable(&mut self, options: Value) -> Result<()> {
+        let mut p = options;
+        p["enabled"] = json!(true);
+        command(&mut self.vault, "mcp_policy_save", &json!({"on_demand":p}))?;
+        Ok(())
+    }
+    // 用模拟的两类来源验证核心边界，只核对转发计划，绝不发出远程请求。
+    fn call(&mut self, source: Source, token: &str, tool: &str, args: Value) -> Result<Value> {
+        match self.session.prepare(
+            &mut self.vault,
+            source,
+            token,
+            tool,
+            &args,
+            self.now,
+            self.root.path(),
+            None,
+        )? {
+            AccessPlan::Ready(v) => Ok(v),
+            AccessPlan::Forward { tool, .. } => Ok(json!({"plan":tool})),
+        }
+    }
+    fn decide(&mut self, id: &Value, minutes: u32, scope: &str) -> Result<()> {
+        self.session.decide(
+            &self.vault,
+            &json!({"id":id,"approved":true,"minutes":minutes,"scope":scope}),
+            "desktop",
+            self.now,
+        )
+    }
+}
+
+#[test]
+fn discovery_is_filtered_and_expansion_never_uses_automatic_or_timed_access() -> Result<()> {
+    let mut s = Setup::new()?;
+    let list = "list_authorized_items";
+    assert_eq!(
+        s.call(CODEX, "", list, json!({})).unwrap_err().to_string(),
+        "AUTH_INVALID"
+    );
+    s.enable(json!({"supplement":true,"hidden":["notes","url"]}))?;
+    let items = s.call(CODEX, "", list, json!({}))?;
+    assert_eq!(items["items"][0]["summary"]["service"], "synthetic-api");
+    assert!(items["items"][0]["allowed_fields"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    for word in ["private-note", "qa.invalid", "private-qa-value"] {
+        assert!(!items.to_string().contains(word));
+        assert_eq!(
+            s.call(CODEX, "", list, json!({"query":word}))?["items"],
+            json!([])
+        );
+    }
+    let manual = command(
+        &mut s.vault,
+        "mcp_issue",
+        &json!({"type_scope":{"login":["name"]},"minutes":10}),
+    )?;
+    let token = manual["token"].as_str().unwrap();
+    assert_eq!(s.call(CODEX, token, list, json!({}))?["items"], json!([]));
+    let args = json!({"scope":"on_demand","query":"synthetic"});
+    let id = s.call(CODEX, token, list, args.clone())?["approval_id"].clone();
+    assert!(s.decide(&id, 1, "metadata").is_err());
+    s.decide(&id, 0, "once")?;
+    let mut retry = args.clone();
+    retry["approval_id"] = id;
+    assert_eq!(
+        s.call(CODEX, token, list, retry.clone())?["items"][0]["item_ref"],
+        s.id
+    );
+    assert_eq!(
+        s.call(CODEX, token, list, retry).unwrap_err().to_string(),
+        "APPROVAL_USED"
+    );
+    assert_eq!(
+        s.call(CODEX, token, list, args.clone())?["status"],
+        "pending"
+    );
+    command(&mut s.vault, "mcp_revoke", &json!({"id":manual["id"]}))?;
+    assert_eq!(
+        s.call(CODEX, token, list, args).unwrap_err().to_string(),
+        "AUTH_REVOKED"
+    );
+    Ok(())
+}
+
+#[test]
+fn plaintext_is_limited_to_approved_fields_client_and_fixed_deadline() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({"read_minutes":5}))?;
+    let read = "read_fields";
+    let args = json!({"item_ref":s.id,"field_ids":["token"]});
+    let id = s.call(CODEX, "", read, args.clone())?["approval_id"].clone();
+    assert!(s.decide(&id, 6, "fields").is_err());
+    s.decide(&id, 5, "fields")?;
+    assert!(s
+        .session
+        .decide(&s.vault, &json!({"id":id,"approved":false}), "phone", s.now)
+        .is_err());
+    assert_eq!(
+        s.call(CODEX, "", "get_approval_status", json!({"approval_id":id}))?["status"],
+        "approved"
+    );
+    assert!(s
+        .call(OTHER, "", "get_approval_status", json!({"approval_id":id}))
+        .is_err());
+    let mut retry = args.clone();
+    retry["approval_id"] = id;
+    assert_eq!(
+        s.call(CODEX, "", read, retry)?["fields"]["token"]["value"],
+        "private-qa-value"
+    );
+    assert_eq!(s.call(OTHER, "", read, args.clone())?["status"], "pending");
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            read,
+            json!({"item_ref":s.id,"field_ids":["token","service"]})
+        )?["status"],
+        "pending"
+    );
+    s.session.lock(true);
+    s.now += 299;
+    assert_eq!(
+        s.call(CODEX, "", read, args.clone())?["fields"]["token"]["value"],
+        "private-qa-value"
+    );
+    s.now += 1;
+    assert_eq!(s.call(CODEX, "", read, args.clone())?["status"], "pending");
+    s.enable(json!({"exclude_items":[s.id]}))?;
+    assert!(s.call(CODEX, "", read, args).is_err());
+    let audit = command(&mut s.vault, "audit", &json!({}))?.to_string();
+    assert!(!audit.contains("private-qa-value"));
+    Ok(())
+}
+
+#[test]
+fn http_origin_method_revoke_and_forced_isolation() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({"http_scope":"site"}))?;
+    let tool = "forward_http";
+    let args = json!({"item_ref":s.id,"url":"/a","method":"GET"});
+    let id = s.call(CODEX, "", tool, args.clone())?["approval_id"].clone();
+    s.decide(&id, 5, "method")?;
+    let mut other = args.clone();
+    other["url"] = json!("/b");
+    assert_eq!(s.call(CODEX, "", tool, other.clone())?["plan"], tool);
+    other["method"] = json!("POST");
+    assert_eq!(s.call(CODEX, "", tool, other.clone())?["status"], "pending");
+    other["url"] = json!("https://other.invalid/path");
+    assert_eq!(
+        s.call(CODEX, "", tool, other).unwrap_err().to_string(),
+        "HOST_NOT_ALLOWED"
+    );
+    s.session.revoke(&s.vault, id.as_str().unwrap())?;
+    assert_eq!(s.call(CODEX, "", tool, args)?["status"], "pending");
+    let mut policy = load_policy(&s.vault)?;
+    policy.forward.enabled = true;
+    save_policy(&s.vault, &policy)?;
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "read_fields",
+            json!({"item_ref":s.id,"field_ids":["token"]})
+        )
+        .unwrap_err()
+        .to_string(),
+        "SECRET_ISOLATED"
+    );
+    Ok(())
+}
+
+#[test]
+fn unverified_source_cancellation_expiry_and_denial_do_not_grant_access() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({"cooldown_seconds":10,"wait_seconds":2,"expires_seconds":20}))?;
+    let list = "list_authorized_items";
+    let src = Source::Unknown(3);
+    let pending = s.call(src.clone(), "", list, json!({}))?;
+    assert_eq!(pending["sync_seconds"], 2);
+    let id = &pending["approval_id"];
+    assert!(s.decide(id, 1, "metadata").is_err());
+    assert!(s
+        .call(
+            src.clone(),
+            "",
+            "get_approval_status",
+            json!({"approval_id":id,"cancel":true})
+        )
+        .is_err());
+    assert!(s.decide(id, 0, "once").is_err());
+    let pending = s.call(src.clone(), "", list, json!({}))?;
+    let id = &pending["approval_id"];
+    s.session.decide(
+        &s.vault,
+        &json!({"id":id,"approved":false,"cooldown":20}),
+        "desktop",
+        s.now,
+    )?;
+    s.now += 15;
+    assert_eq!(s.call(src.clone(), "", list, json!({}))?["retry_after"], 5);
+    s.now += 5;
+    let next = s.call(src.clone(), "", list, json!({}))?;
+    s.now += 21;
+    assert!(s.decide(&next["approval_id"], 0, "once").is_err());
+    assert!(s.session.permits.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ssh_exact_command_and_server_limits() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({}))?;
+    let item =
+        crate::grants::tests::make_server_item("server", "qa.invalid", "qa", "qa-only-fixture");
+    let id = s.vault.command("save", &json!({"item":item}))?["id"].clone();
+    let tool = "forward_ssh";
+    let mut args = json!({"item_ref":id,"command":"whoami"});
+    let first = s.call(CODEX, "", tool, args.clone())?;
+    s.decide(&first["approval_id"], 5, "exact")?;
+    assert_eq!(s.call(CODEX, "", tool, args.clone())?["plan"], tool);
+    args["command"] = json!("pwd");
+    let second = s.call(CODEX, "", tool, args.clone())?;
+    assert_eq!(second["status"], "pending");
+    s.decide(&second["approval_id"], 5, "server")?;
+    args["command"] = json!("date");
+    assert_eq!(s.call(CODEX, "", tool, args.clone())?["plan"], tool);
+    s.session.lock(false);
+    assert_eq!(s.call(CODEX, "", tool, args)?["status"], "pending");
+    Ok(())
+}
+
+#[test]
+fn encrypted_revision_prevents_reusing_a_grant_after_exclusion_and_restore() -> Result<()> {
+    let mut s = Setup::new()?;
+    let category = s
+        .vault
+        .command("category_save", &json!({"name":"Excluded"}))?["id"]
+        .clone();
+    s.enable(json!({"exclude_categories":[category],"read_minutes":5}))?;
+    let args = json!({"item_ref":s.id,"field_ids":["service"]});
+    let req = s.call(CODEX, "", "read_fields", args.clone())?;
+    s.decide(&req["approval_id"], 5, "fields")?;
+    let mut item = s.vault.item(&s.id)?;
+    item.category = Some(category.as_str().unwrap().into());
+    s.vault.command("save", &json!({"item":item}))?;
+    assert_eq!(
+        s.call(CODEX, "", "read_fields", args.clone())
+            .unwrap_err()
+            .to_string(),
+        "INACCESSIBLE"
+    );
+    item.category = None;
+    s.vault.command("save", &json!({"item":item}))?;
+    assert_eq!(s.call(CODEX, "", "read_fields", args)?["status"], "pending");
+    Ok(())
+}
+
+#[test]
+fn request_preview_does_not_reveal_secrets_and_http_is_independent() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({}))?;
+    let list = s.call(CODEX, "", "list_authorized_items", json!({}))?;
+    assert_eq!(list["mode"], "on_demand");
+    assert_eq!(list["forwarding"]["allow_http"], true);
+    let args = json!({"item_ref":s.id,"method":"POST","url":"/action?token=hidden-query","body":{"action":"publish","password":"hidden-password"},"headers":{"Authorization":"hidden-header"}});
+    let req = s.call(CODEX, "", "forward_http", args.clone())?;
+    let summary = s
+        .session
+        .view(req["approval_id"].as_str().unwrap())
+        .unwrap()
+        .to_string();
+    assert!(summary.contains("publish"));
+    for value in [
+        "hidden-header",
+        "hidden-query",
+        "hidden-password",
+        "private-qa-value",
+    ] {
+        assert!(!summary.contains(value));
+    }
+    s.decide(&req["approval_id"], 5, "exact")?;
+    let mut changed = args;
+    changed["body"]["action"] = json!("delete");
+    assert_eq!(
+        s.call(CODEX, "", "forward_http", changed)?["status"],
+        "pending"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a local signed Codex CLI and built bridge; no model calls"]
+fn codex_approval_across_tasks() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+        sync::{Arc, Mutex},
+    };
+    let mut setup = Setup::new()?;
+    setup.enable(json!({"read_minutes":5,"wait_seconds":1}))?;
+    let root = setup.root.path().to_owned();
+    let bridge = PathBuf::from(std::env::var("PROTOORIGIN_PACKAGED_BRIDGE")?).canonicalize()?;
+    let fixture = Arc::new(Mutex::new(setup));
+    let server = fixture.clone();
+    let peers = Arc::new(Mutex::new(BTreeSet::new()));
+    let observed = peers.clone();
+    let binary = bridge.clone();
+    let _server = crate::ipc::serve_with_peer(
+        crate::ipc::socket_path(&root)?,
+        move |peer, token, tool, args| {
+            let identity =
+                crate::native::mcp_identity(Some(peer), &binary).context("Unverified client")?;
+            let source = clients::Trust::default().resolve(&identity, peer.pid);
+            ensure!(
+                source == CODEX && token.is_empty(),
+                "Expected a tokenless Codex call"
+            );
+            if tool == "read_fields" {
+                observed.lock().unwrap().insert(peer.pid);
+            }
+            server
+                .lock()
+                .unwrap()
+                .call(source, token, tool, args.clone())
+        },
+    )?;
+    let mut child = Command::new(std::env::var("PROTOORIGIN_MCP_PYTHON")?)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/codex_host.py"))
+        .env("PROTOORIGIN_HOME", root)
+        .env("PROTOORIGIN_QA_DEMAND", "1")
+        .env_remove("PROTOORIGIN_MCP_TOKEN")
+        .env("PROTOORIGIN_MCP_BIN", bridge)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first: Value = serde_json::from_str(&output.next().context("No pending request")??)?;
+    fixture
+        .lock()
+        .unwrap()
+        .decide(&first["approval_id"], 5, "fields")?;
+    writeln!(child.stdin.take().unwrap(), "approved")?;
+    assert_eq!(
+        output.next().context("Missing second task")??,
+        r#"{"phase":"reused"}"#
+    );
+    assert!(child.wait()?.success());
+    assert!(
+        peers.lock().unwrap().len() >= 2,
+        "expected distinct MCP processes"
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_settings_lock_recovery_and_revoke() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut e = crate::Engine::new(root.path().to_owned())?;
+    let fixture_password = "isolated-lock-fixture";
+    e.activate(Vault::prepare(fixture_password)?.finish(root.path())?)?;
+    let p = json!({"on_demand":{"enabled":true,"restore_after_unlock":true,"ask_metadata":true}});
+    e.command("mcp_policy_save", &p)?;
+    let list = "list_authorized_items";
+    let AccessPlan::Ready(req) = e.prepare_client_access(CODEX, "", list, &json!({}))? else {
+        panic!()
+    };
+    let id = &req["approval_id"];
+    assert_eq!(
+        e.command("mcp_approvals", &json!({}))?["pending"][0]["id"],
+        *id
+    );
+    e.command(
+        "mcp_decide",
+        &json!({"id":id,"approved":true,"minutes":5,"scope":"metadata"}),
+    )?;
+    let AccessPlan::Ready(other) = e.prepare_client_access(OTHER, "", list, &json!({}))? else {
+        panic!()
+    };
+    e.lock()?;
+    assert!(e.command("mcp_approvals", &json!({})).is_err());
+    e.command("unlock", &json!({"password":fixture_password}))?;
+    assert!(e
+        .command(
+            "mcp_decide",
+            &json!({"id":other["approval_id"],"approved":true,"minutes":0})
+        )
+        .is_err());
+    let AccessPlan::Ready(allowed) = e.prepare_client_access(CODEX, "", list, &json!({}))? else {
+        panic!()
+    };
+    assert!(allowed["items"].is_array());
+    e.command("mcp_withdraw", &json!({"id":id}))?;
+    let AccessPlan::Ready(again) = e.prepare_client_access(CODEX, "", list, &json!({}))? else {
+        panic!()
+    };
+    assert_eq!(again["status"], "pending");
+    e.command("mcp_policy_save", &json!({"on_demand":{"enabled":false}}))?;
+    assert_eq!(
+        e.command("mcp_approvals", &json!({}))?["pending"],
+        json!([])
+    );
+    assert!(e
+        .prepare_client_access(CODEX, "", list, &json!({}))
+        .is_err());
+    assert!(e
+        .command(
+            "mcp_policy_save",
+            &json!({"on_demand":{"enabled":true,"wait_seconds":30,"expires_seconds":20}})
+        )
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn automatic_search_never_indexes_private_url_parameters() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({}))?;
+    let mut item = s.vault.item(&s.id)?;
+    item.fields
+        .iter_mut()
+        .find(|f| f.id == "url")
+        .unwrap()
+        .value = Some("https://qa.invalid/private-path?token=fixture-only".into());
+    s.vault.command("save", &json!({"item":item}))?;
+    let server = crate::grants::tests::make_server_item(
+        "fixture",
+        "https://server.invalid/private-path?token=fixture-only",
+        "qa",
+        "fixture",
+    );
+    s.vault.command("save", &json!({"item":server}))?;
+    let list = "list_authorized_items";
+    let result = s.call(CODEX, "", list, json!({"query":"qa.invalid"}))?;
+    assert_eq!(result["items"][0]["summary"]["url"], "https://qa.invalid");
+    for word in ["private-path", "fixture-only"] {
+        assert_eq!(
+            s.call(CODEX, "", list, json!({"query":word}))?["items"],
+            json!([])
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn forward_code_can_supplement_public_fields_without_exposing_secrets() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({"supplement":true}))?;
+    let grant = command(
+        &mut s.vault,
+        "mcp_issue",
+        &json!({"type_scope":{"token":["name"]},"minutes":10,"mode":"forward"}),
+    )?;
+    let code = grant["token"].as_str().unwrap();
+    let mut public = json!({"item_ref":s.id,"field_ids":["service"]});
+    let req = s.call(CODEX, code, "read_fields", public.clone())?;
+    s.decide(&req["approval_id"], 0, "once")?;
+    public["approval_id"] = req["approval_id"].clone();
+    assert_eq!(
+        s.call(CODEX, code, "read_fields", public)?["fields"]["service"]["value"],
+        "synthetic-api"
+    );
+    for names in [json!(["token"]), json!(["service", "token"])] {
+        let result = s.call(
+            CODEX,
+            code,
+            "read_fields",
+            json!({"item_ref":s.id,"field_ids":names}),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "SECRET_ISOLATED");
+    }
+    let query = s.call(CODEX, code, "list_authorized_items", json!({}))?;
+    assert_eq!(query["items"][0]["allowed_fields"], json!(["name"]));
+    Ok(())
+}
+
+#[test]
+fn http_approval_discloses_effective_fields_and_rejects_routing_overrides() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({}))?;
+    for (auth, mode, fields) in [
+        (json!({"mode":"auto"}), "bearer", vec!["token"]),
+        (
+            json!({"mode":"basic","username_field":"service","password_field":"token"}),
+            "basic",
+            vec!["service", "token"],
+        ),
+        (
+            json!({"mode":"header","header_name":"X-Auth","field":"token"}),
+            "header",
+            vec!["token"],
+        ),
+        (
+            json!({"mode":"query","param_name":"auth"}),
+            "query",
+            vec!["token"],
+        ),
+    ] {
+        let r = s.call(
+            CODEX,
+            "",
+            "forward_http",
+            json!({"item_ref":s.id,"method":"GET","auth_injection":auth}),
+        )?;
+        let view = s.session.view(r["approval_id"].as_str().unwrap()).unwrap();
+        let detail = view["summary"].as_str().unwrap();
+        assert!(detail.contains(&format!("Auth: {mode}")));
+        for name in fields {
+            assert!(detail.contains(name));
+        }
+        assert!(!detail.contains("private-qa-value"));
+    }
+    for extra in [
+        json!({"auth_injection":{"mode":null}}),
+        json!({"auth_injection":{"mode":"bearer","field":42}}),
+        json!({"url":false}),
+        json!({"headers":{"Host":"other.invalid"}}),
+        json!({"auth_injection":{"mode":"header","header_name":"Host"}}),
+        json!({"url":"http://qa.invalid:443/status"}),
+    ] {
+        let mut args = extra;
+        args["item_ref"] = json!(s.id);
+        args["method"] = json!("GET");
+        assert!(s.call(CODEX, "", "forward_http", args).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_template_credential_placement_requires_new_approval() -> Result<()> {
+    let mut s = Setup::new()?;
+    s.enable(json!({}))?;
+    let mut args = json!({"item_ref":s.id,"method":"POST","headers":{"X-Test":"{{secret:token}}"}});
+    let r = s.call(CODEX, "", "forward_http", args.clone())?;
+    s.decide(&r["approval_id"], 5, "method")?;
+    args["headers"] = json!({});
+    args["body"] = json!("{{secret:token}}");
+    assert_eq!(
+        s.call(CODEX, "", "forward_http", args)?["status"],
+        "pending"
+    );
+    Ok(())
+}
+
+#[test]
+fn short_values_are_redacted_from_forwarding_results() {
+    assert_eq!(
+        forward::redact_secrets("ok=123", &[Zeroizing::new("123".into())]),
+        "ok=[REDACTED_SECRET]"
+    );
+}
+
+#[test]
+fn competing_decisions_and_claims_have_only_one_winner() -> Result<()> {
+    use std::sync::{Arc, Barrier, Mutex};
+    let mut s = Setup::new()?;
+    s.enable(
+        json!({"ask_metadata":true,"phone":{"id":"phone","sign_pk":"fixture","box_pk":"fixture"}}),
+    )?;
+    s.session.mobile_peers.insert("phone".into());
+    let id = s.call(CODEX, "", "list_authorized_items", json!({}))?["approval_id"].clone();
+    let state = Arc::new(Mutex::new(s));
+    let race = |deciding: bool| {
+        let ready = Arc::new(Barrier::new(2));
+        let handles = ["desktop", "phone"].map(|device| {
+            let ready = ready.clone();
+            let state = state.clone();
+            let id = id.clone();
+            std::thread::spawn(move || {
+                ready.wait();
+                let mut guard = state.lock().unwrap();
+                if deciding {
+                    let Setup {
+                        session,
+                        vault,
+                        now,
+                        ..
+                    } = &mut *guard;
+                    session
+                        .decide(
+                            vault,
+                            &json!({"id":id,"approved":true,"minutes":0}),
+                            device,
+                            *now,
+                        )
+                        .is_ok()
+                } else {
+                    guard
+                        .call(
+                            CODEX,
+                            "",
+                            "list_authorized_items",
+                            json!({"approval_id":id}),
+                        )
+                        .is_ok_and(|v| v["items"].is_array())
+                }
+            })
+        });
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap() as usize)
+            .sum::<usize>()
+    };
+    assert_eq!(race(true), 1);
+    assert_eq!(race(false), 1);
+    Ok(())
+}
+
+#[test]
+fn paused_manual_code_loses_pending_and_timed_supplements() -> Result<()> {
+    let s = Setup::new()?;
+    let mut e = crate::Engine::new(s.root.path().to_owned())?;
+    e.activate(s.vault)?;
+    e.command(
+        "mcp_policy_save",
+        &json!({"on_demand":{"enabled":true,"supplement":true,"read_minutes":5}}),
+    )?;
+    let code = e.command(
+        "mcp_issue",
+        &json!({"type_scope":{"login":["name"]},"minutes":10}),
+    )?;
+    let token = code["token"].as_str().unwrap();
+    let args = json!({"item_ref":s.id,"field_ids":["service"]});
+    let AccessPlan::Ready(req) = e.prepare_client_access(CODEX, token, "read_fields", &args)?
+    else {
+        panic!()
+    };
+    e.command(
+        "mcp_decide",
+        &json!({"id":req["approval_id"],"approved":true,"scope":"fields","minutes":5}),
+    )?;
+    let AccessPlan::Ready(pending) = e.prepare_client_access(OTHER, token, "read_fields", &args)?
+    else {
+        panic!()
+    };
+    let AccessPlan::Ready(unrelated) = e.prepare_client_access(OTHER, "", "read_fields", &args)?
+    else {
+        panic!()
+    };
+    e.command("mcp_pause", &json!({"id":code["id"]}))?;
+    assert!(e
+        .prepare_client_access(CODEX, token, "read_fields", &args)
+        .is_err());
+    e.command("mcp_resume", &json!({"id":code["id"]}))?;
+    let AccessPlan::Ready(next) = e.prepare_client_access(CODEX, token, "read_fields", &args)?
+    else {
+        panic!()
+    };
+    assert_eq!(next["status"], "pending");
+    assert!(!e
+        .approvals
+        .waiting(pending["approval_id"].as_str().unwrap()));
+    assert!(e
+        .approvals
+        .waiting(unrelated["approval_id"].as_str().unwrap()));
+    Ok(())
+}
+
+#[test]
+fn unbinding_only_invalidates_mobile_approvals() -> Result<()> {
+    let s = Setup::new()?;
+    let mut e = crate::Engine::new(s.root.path().to_owned())?;
+    e.activate(s.vault)?;
+    e.command(
+        "mcp_policy_save",
+        &json!({"on_demand":{"enabled":true,"ask_metadata":true,
+        "phone":{"id":"phone","box_pk":"fixture","sign_pk":"fixture"}}}),
+    )?;
+    e.approvals.mobile_peers.insert("phone".into());
+    let list = "list_authorized_items";
+    let AccessPlan::Ready(req) = e.prepare_client_access(CODEX, "", list, &json!({}))? else {
+        panic!()
+    };
+    let answer = json!({"id":req["approval_id"],"approved":true,"minutes":5,"scope":"metadata"});
+    let v = e.vault.as_ref().unwrap();
+    assert!(e.approvals.decide(v, &answer, "another", s.now).is_err());
+    e.approvals.decide(v, &answer, "phone", s.now)?;
+    let AccessPlan::Ready(local) = e.prepare_client_access(OTHER, "", list, &json!({}))? else {
+        panic!()
+    };
+    e.command(
+        "mcp_decide",
+        &json!({"id":local["approval_id"],"approved":true,"minutes":5,"scope":"metadata"}),
+    )?;
+    let engine = std::sync::Arc::new(std::sync::Mutex::new(e));
+    crate::sync::SyncService::new().command(&engine, "sync_unbind", &json!({"confirm":true}))?;
+    let mut e = engine.lock().unwrap();
+    assert!(e.approvals.mobile_peers.is_empty());
+    assert_eq!(
+        e.approvals.snapshot()["active"].as_array().unwrap().len(),
+        1
+    );
+    assert!(e
+        .prepare_client_access(CODEX, "", list, &json!({"approval_id":req["approval_id"]}))
+        .is_err());
+    let AccessPlan::Ready(allowed) = e.prepare_client_access(OTHER, "", list, &json!({}))? else {
+        panic!()
+    };
+    assert!(allowed["items"].is_array());
+    Ok(())
+}
+
+#[test]
+fn inline_server_private_key_is_isolated_for_both_modes() -> Result<()> {
+    let mut s = Setup::new()?;
+    let mut item = crate::grants::tests::make_server_item("fixture", "qa.invalid", "qa", "fixture");
+    item["fields"][5]["value"] = json!("-----BEGIN OPENSSH PRIVATE KEY-----\nfixture");
+    let id = s.vault.command("save", &json!({"item":item}))?["id"].clone();
+    let mut policy = load_policy(&s.vault)?;
+    policy.forward.enabled = true;
+    policy.on_demand.enabled = true;
+    save_policy(&s.vault, &policy)?;
+    let grant = command(
+        &mut s.vault,
+        "mcp_issue",
+        &json!({"type_scope":{"server":["key"]},"minutes":10}),
+    )?;
+    for token in ["", grant["token"].as_str().unwrap()] {
+        let result = s.call(
+            CODEX,
+            token,
+            "read_fields",
+            json!({"item_ref":id,"field_ids":["key"]}),
+        );
+        assert!(result.is_err_and(|e| e.to_string() == "SECRET_ISOLATED"));
+    }
+    Ok(())
+}
+
+#[test]
+fn ssh_reference_checks_exclusions_and_http_capabilities() -> Result<()> {
+    let mut s = Setup::new()?;
+    let key = s.vault.command(
+        "save",
+        &json!({"item":{"kind":"rsa","name":"qa-key","fields":[
+            {"id":"public_key","label":"Public","mode":"multiline","value":""},
+            {"id":"private_key","label":"Private","mode":"secret","value":"fixture"},
+            {"id":"passphrase","label":"Phrase","mode":"secret","value":""}
+        ]}}),
+    )?["id"]
+        .clone();
+    let mut item = crate::grants::tests::make_server_item("fixture", "qa.invalid", "qa", "fixture");
+    item["fields"][5]["value"] = json!("qa-key");
+    let id = s.vault.command("save", &json!({"item":item}))?["id"].clone();
+    s.enable(json!({"exclude_items":[key]}))?;
+    let args = json!({"item_ref":id,"command":"pwd"});
+    for request in [
+        args.clone(),
+        json!({"item_ref":id,"key_item_ref":key,"command":"pwd"}),
+    ] {
+        assert_eq!(
+            s.call(CODEX, "", "forward_ssh", request)
+                .unwrap_err()
+                .to_string(),
+            "INACCESSIBLE"
+        );
+    }
+    s.enable(json!({}))?;
+    let pending = s.call(CODEX, "", "forward_ssh", args.clone())?;
+    s.decide(&pending["approval_id"], 1, "server")?;
+    assert_eq!(
+        s.call(CODEX, "", "forward_ssh", args)?["plan"],
+        "forward_ssh"
+    );
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "forward_http",
+            json!({"item_ref":key,"method":"GET"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "UNSUPPORTED_PROTOCOL"
+    );
+    Ok(())
+}
