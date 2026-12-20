@@ -2,23 +2,52 @@
 
 <h1 align="center">协议源石 ProtoOrigin</h1>
 
-<p align="center"><strong>支持离线使用的 macOS 与 Windows x64 个人密钥管理器 —— 基于 Tauri 2 与 Rust 构建，提供个人中继端到端密文同步与面向 AI 客户端的字段级 MCP 桥接。</strong></p>
+<p align="center"><strong>面向 macOS、Windows、iOS 与 Android 的离线优先个人密钥管理器 —— 支持端到端加密同步与面向 AI 客户端的 MCP 安全授权。</strong></p>
 
-<p align="center"><a href="#安装与部署"><img src="https://img.shields.io/badge/version-v0.3.5-blue.svg" alt="版本" /></a> <a href="#安装与部署"><img src="https://img.shields.io/badge/platform-macOS%2012%2B%20%7C%20Windows%20x64-lightgrey.svg" alt="平台" /></a> <a href="#从源码构建"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="技术栈" /></a> <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="许可证" /></a></p>
+<p align="center"><a href="#安装与部署"><img src="https://img.shields.io/badge/version-v0.3.5-blue.svg" alt="版本" /></a> <a href="#安装与部署"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20iOS%20%7C%20Android-lightgrey.svg" alt="平台" /></a> <a href="#从源码构建"><img src="https://img.shields.io/badge/built%20with-Tauri%202%20%7C%20Rust-orange.svg" alt="技术栈" /></a> <a href="../LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="许可证" /></a></p>
 
 <p align="center"><a href="../README.md">English</a> | <strong>简体中文</strong> · <a href="../CONTRIBUTING.md">贡献指南</a> · <a href="../SECURITY.md">报告安全漏洞</a></p>
 
-<p align="center"><a href="#核心特性">核心特性</a> · <a href="#界面预览">界面预览</a> · <a href="#安装与部署">安装与部署</a> · <a href="#快速上手">快速上手</a> · <a href="#连接个人中继与多设备同步">多设备同步</a> · <a href="#从-ai-客户端按字段读取mcp">MCP 接入</a> · <a href="#从源码构建">从源码构建</a> · <a href="#许可证与第三方素材">许可证</a></p>
+<p align="center"><a href="#功能介绍">功能介绍</a> · <a href="#界面预览">界面预览</a> · <a href="#安装与部署">安装与部署</a> · <a href="#快速上手">快速上手</a> · <a href="#连接个人中继与多设备同步">多设备同步</a> · <a href="#ai-客户端接入mcp-1">MCP 接入</a> · <a href="#从源码构建">从源码构建</a> · <a href="#项目结构">项目结构</a> · <a href="#许可证与第三方素材">许可证</a></p>
 
 ---
 
-## 核心特性
+## 功能介绍
 
-- **离线优先本地库**：基于 Tauri 2 界面与 Rust 核心在本地加密存储密钥库，支持主密码与 Windows Hello (PIN) 解锁，并可导出 `.pokey` 恢复密钥凭证。
-- **16 种内置条目模板**：覆盖账号密码、两步验证种子、恢复代码、API Token、应用授权、SSH/RSA 密钥、数据库、服务器、Wi-Fi、TLS 证书、身份证件、支付卡、银行账户、软件授权、安全笔记与自定义条目。
-- **端到端密文中继同步**：通过个人中继经 HTTPS 同步密文，支持双向公钥指纹核验、离线编辑排队、整条/逐字段冲突处理及设备同步权限撤销。
-- **字段级 MCP 桥接**：面向 AI 客户端（Cursor、Claude Code、VS Code、Codex、OpenCode 2、Cherry Studio 及通用 JSON）按条目和字段签发有时效的只读授权，仅暴露 `list_authorized_items` 与 `read_fields`。
-- **多库切换、回收站与操作日志**：支持多本地库管理、可配置保留期的回收站（彻底移除跨设备同步）、空闲自动锁库、剪贴板自动清除以及不记录密文的最近 200 条本机操作日志。
+### 离线本地密钥库
+
+- **本地加密存储**：支持管理多个独立本地密钥库并随时切换。
+- **多样化解锁方式**：支持主密码、Windows Hello (PIN)、Face ID 与设备生物识别解锁。
+- **备份与跨设备恢复**：支持导出加密备份与恢复密钥凭证（`.pokey`），可在新设备上独立恢复副本。
+- **日常安全防护**：支持空闲与锁屏自动锁库、剪贴板自动清理、托盘/菜单栏后台驻留以及内置版本更新检查。
+
+### 16 种内置模板与整理能力
+
+| 分组 | 包含模板 |
+| :--- | :--- |
+| **账号与验证** | 账号密码、两步验证种子、恢复代码 |
+| **开发与连接** | API Token、应用授权、SSH / RSA 密钥、数据库、服务器、Wi-Fi 网络、TLS 证书 |
+| **身份与财务** | 身份证件、支付卡、银行账户 |
+| **笔记与其他** | 软件授权、安全笔记、自定义条目 |
+
+- **高效检索与整理**：支持即时搜索、自定义分类、密值默认遮盖与按需查看，切换模板时可保留共同字段。每个字段均有独立标识，支持按字段逐项授予 MCP 读取权限。
+- **回收站与本机操作日志**：支持可配置保留期的回收站（永久删除跨设备同步），以及不记录条目名称与密文内容的最近 200 条本机操作日志。
+
+### 端到端加密多设备同步与联动
+
+- **跨平台同步**：通过自托管个人 HTTPS 中继在 macOS、Windows、iOS、Android 之间同步密文数据。
+- **指纹核验配对**：支持扫码或粘贴接入码配对，经双方完整公钥指纹核验后接入，各设备可使用独立解锁密码。
+- **离线容错与冲突处理**：离线编辑恢复网络后自动重试，支持整条与逐字段冲突处理以及撤销指定设备的同步权限。
+- **手机与桌面联动**：支持从已配对手机向桌面发送指定字段，并通过生物识别远程审批配对与授权请求。中继自托管说明见[中继运维说明](../deploy/README.md)。
+
+### AI 客户端接入（MCP）
+
+- **主流客户端快速接入**：内置常用 AI 客户端的配置指引与片段，可按需导入。
+- **受信任客户端**：打开「MCP 协议授权 → 受信任客户端」，选择已签名的应用或可执行文件，也可以在调用一次 MCP 工具后刷新并添加检测到的实际启动程序。核对程序路径和签名后确认，无需配对。自定义信任绑定本机当前库的程序路径和签名，移除或停用会结束对应的待审批请求和短时授权，手动授权码不受影响。
+- **手动临时授权码**：按条目类型、字段与分类统一签发临时授权码，支持随时暂停、恢复与吊销。
+- **按需实时审批**：默认关闭。开启后可在桌面端或联动手机实时审批 AI 的访问请求，支持按类型/分类/条目排除、隐藏指定元数据字段、限制授权时长与范围上限，并在「当前授权」面板实时管理有效授权与冷却状态。
+- **安全转发模式**：在桌面终端内隔离执行已授权的 SSH 命令与 HTTP(S) 请求并返回脱敏结果，密码、私钥与令牌不暴露给 AI 客户端。
+- **记录核查与锁库防护**：提供本机访问记录核查，锁库后立即暂停所有 AI 访问。
 
 ## 界面预览
 
@@ -63,41 +92,36 @@
 1. **创建本地库**：选择“创建本地库”。
    - 在 Windows 上，可直接选择 **Windows Hello (PIN)**（需先在 Windows“设置 → 账户 → 登录选项”配置 PIN），点击“生成恢复密钥”并在系统弹窗中完成验证；也可选择“主密码”。
    - 在恢复密钥右侧点击“导出凭证”保存 `.pokey` 文件，或自行抄录密钥。确认已妥善保存后完成建库。`.pokey` 凭证内含明文恢复密钥，请离线保存，并与加密备份分开保管。
-2. **新建条目**：打开“新建条目”，从分组模板栏选择类型，支持按名称、缩写或字段搜索（例如 `SSH`、`CVV`、`Wi-Fi` 或“恢复码”）。右侧表单按模板展开，密值默认遮盖。
+2. **新建条目**：打开“新建条目”，从分组模板栏选择类型，支持按名称、缩写或字段搜索（例如 `SSH`、`CVV`、`Wi-Fi` 或“恢复码”）。右侧表单按模板展开，密值默认遮盖；模板栏支持搜索与键盘选择，切换已有输入的模板时，确认后保留名称、分类、备注等共同信息。
 3. **加密备份与换机恢复**：在“备份与恢复”导出加密快照。换机时可选择“恢复密钥凭证文件”，依次打开 `.pokey` 和匹配的加密备份，也可手动输入恢复密钥。Windows 可在预览后用新设备的 Hello 验证，或设置新主密码；主密码库还可使用导出时的主密码恢复。恢复会创建独立副本，需要一份完整备份才能找回条目。
 4. **解锁、自动锁库与多库切换**：
    - Hello 库每次启动和锁定后都需通过 Windows Hello。Windows 主密码库默认每次启动验证主密码；关闭“本机设置 → 每次启动验证主密码”后，正常退出再启动可自动解锁，而手动锁库、空闲锁定或锁屏后首页只显示“PIN 解锁”（需要备用主密码时点“更多选项 → 使用主密码”）。
    - 空闲 5 分钟后自动锁库（可在“本机设置”调整）；复制的字段默认在 30 秒后清除，系统会保留其后复制的内容。
    - 锁定后按当前库的方式解锁。需要切换时点“更多选项”，按“本地库 1、2…”选择后再点“使用此库”；创建、恢复、加入和语言切换都可从锁定页的“更多选项”进入。解锁后可在侧栏左下角查看状态或点“锁定”，本机有多个库时点“切换库”即可在侧栏内切换并按提示验证。
 
-### 条目模板（16 种类型）
-
-内置 16 种结构化模板，按四个分组组织：
-
-| 分组 | 包含模板 |
-| :--- | :--- |
-| **账号与验证** | 账号密码、两步验证种子、恢复代码 |
-| **开发与连接** | API Token、应用授权、SSH / RSA 密钥、数据库、服务器、Wi-Fi 网络、TLS 证书 |
-| **身份与财务** | 身份证件、支付卡、银行账户 |
-| **笔记与其他** | 软件授权、安全笔记、自定义条目 |
-
-- 模板栏支持搜索与键盘选择，编辑时可单独显示某个密值。
-- 切换已有输入的模板时，确认后保留名称、分类、备注等共同信息。
-- 每个字段均有独立标识，支持按字段逐项授予 MCP 读取权限。
-
 ### 回收站与操作日志
 
 - **回收站**：在回收站右键条目可选择“恢复条目”或“彻底移除”，顶部的“清空回收站”作用于当前库的整个回收站。默认保留 30 天，可在“本机设置”输入 `1–3650` 天，或输入 `0` 一直保留。彻底移除会同步到其他设备，操作前导出的备份仍然保留当时的内容。
 - **操作日志**：“关于”显示项目简介、运行版本、平台，以及当前库在本机最近的 200 条操作。操作日志记录时间与动作，不记录条目名称或密钥值。
 
-### Android 端使用
+### 移动端使用（iOS 与 Android）
+
+#### iOS
+
+- **分类管理**：使用分类行右侧菜单重命名或删除。删除后普通条目和回收站条目都归入默认分类。默认分类的名称仅保存在本机，留空恢复为「未分类」。
+- **配对与同步**：用手机扫描桌面接入码，在桌面核对手机完整指纹再批准。配对后会上传当前库的条目和分类。要单独接收已有桌面库，请先建空库。同一条目发生冲突时，在联动页选择本机版本、远端版本或逐字段合并。永久删除会同步至其他终端。
+- **备份与恢复**：将 `.pobackup` 与配套的 `.pokey` 分开保管。恢复时选择主密码或凭据文件。使用凭据时需设置新密码。旧版 iOS `.poenc` 可以导入。恢复创建独立新库，保留原库，请重新配对并导出新库的恢复凭据。
+- **联动**：需同时更新中继和两端客户端。两端保持解锁，手机应用保持前台。条目详情可选择字段发往已核对的桌面端。桌面端签发 MCP 授权时可选择手机审批，90 秒内有效。手机仅能管理自己批准的授权。中继的短时密文只驻留单个服务进程，重启后未领取的消息失效。
+- **本机解锁**：首次建库或改密后在设置中启用 Face ID。生物信息发生变化后用主密码重新解锁并重新启用。
+
+#### Android
 
 支持 Android 10 及以上版本。使用调试版 APK 时请用测试库。
 
-- **配对设备**　在「同步 → 配对设备」扫码或粘贴接入码，核对双方完整的设备指纹后再批准。配对也会上传本机条目和分类。如果只想下载已有内容，请先新建空库。
-- **发送字段与审批**　两端保持解锁，手机应用保持在前台。在条目详情中选择要发送到桌面的字段。批准新设备、批准 MCP 请求和恢复授权时，需通过强生物识别验证。
-- **恢复备份**　请分开保管 `.pobackup` 和配套的 `.pokey`。恢复时可使用原主密码，也可选择恢复凭据并设置新密码。恢复会创建独立的新库，请重新配对并导出新凭据。
-- **剪贴板**　默认在 30 秒后清理本应用复制的内容。切到其他应用后，清理可能延迟到返回时。应用进程退出后，内容可能仍留在剪贴板中。
+- **配对设备**：在「同步 → 配对设备」扫码或粘贴接入码，核对双方完整的设备指纹后再批准。配对也会上传本机条目和分类。如果只想下载已有内容，请先新建空库。
+- **发送字段与审批**：两端保持解锁，手机应用保持在前台。在条目详情中选择要发送到桌面的字段。批准新设备、批准 MCP 请求和恢复授权时，需通过强生物识别验证。
+- **恢复备份**：请分开保管 `.pobackup` 和配套的 `.pokey`。恢复时可使用原主密码，也可选择恢复凭据并设置新密码。恢复会创建独立的新库，请重新配对并导出新凭据。
+- **剪贴板**：默认在 30 秒后清理本应用复制的内容。切到其他应用后，清理可能延迟到返回时。应用进程退出后，内容可能仍留在剪贴板中。
 
 ## 连接个人中继与多设备同步
 
@@ -107,54 +131,31 @@
 - **离线编辑、冲突处理与权限撤销**：离线编辑先保存到本地，恢复网络后自动尝试同步，也可手动重试。两端同时修改同一条目时，可在“设备与同步”按整条或逐字段处理冲突。对于刚从备份恢复的当前库，领取时可勾选“用当前库核对中继差异”，保留本地内容和主密码。其他设备可以撤销指定设备后续的同步权限；已下载的副本以及第三方系统签发的凭据，仍由相应设备和颁发方管理。
 - 自部署、四种数据库后端、备份与恢复流程详见[中继运维说明](../deploy/README.md)。
 
-## 从 AI 客户端按字段读取（MCP）
+## AI 客户端接入（MCP）
 
-1. **签发字段授权**：在“账号密码”或其他条目中保存凭据后，打开“MCP 授权”，选择条目和允许读取的字段，检查有效期并确认签发。授权码仅在本次签发界面可复制。*(注意：AI 宿主获得的字段是明文，可由宿主发送给所用的模型服务。)*
-2. **配置 AI 客户端**：打开“MCP 授权 → 接入配置”，选择 **Cursor**、**Claude Code**、**VS Code**、**Codex**、**OpenCode 2**、**Cherry Studio** 或**通用 JSON** 标签。按标签下方的位置提示合并或导入配置，代码框右上角可复制完整片段（Codex 使用 TOML，其余使用 JSON），片段包含本机桥接程序的实际路径。按页面说明为客户端提供 `PROTOORIGIN_MCP_TOKEN`（VS Code 会在首次启动服务时提示输入授权码）。
-3. **工具范围与审计**：桥接仅提供 `list_authorized_items` 和 `read_fields` 两个工具。授权在签发它的当前设备和库内生效，锁库会暂停读取，可在桌面撤销授权，或在“访问记录”查看和清除本机 MCP 调用历史。
+在不暴露整个密钥库的前提下，向 AI 工具按需授予指定字段的读取权限或受隔离的远程操作能力。
+
+### 授权模式
+
+- **手动临时授权码**：在条目中保存凭据后，打开“MCP 授权”，按条目类型、分类与字段选择允许访问的范围，检查有效期并确认签发。授权码仅在本次签发界面可复制。*(注意：通过 `read_fields` 返回的字段对 AI 宿主是明文，可由宿主发送给所用的模型服务。)*
+- **受信任客户端与按需审批**：绑定本机当前库的已签名应用或可执行文件路径与签名，使受信任客户端可按范围申请短时授权而无需配对。按需实时审批默认关闭，开启后可在桌面端或联动手机实时审批请求，支持按类型/分类/条目排除、隐藏元数据字段以及限制授权时长与范围上限。
+
+### 配置 AI 客户端
+
+打开“MCP 授权 → 接入配置”，选择 **Cursor**、**Claude Code**、**VS Code**、**Codex**、**OpenCode 2**、**Cherry Studio** 或**通用 JSON** 标签。
+
+- 按标签下方的位置提示合并或导入配置，代码框右上角可复制完整片段（Codex 使用 TOML，其余使用 JSON），片段包含本机桥接程序的实际路径。
+- 按页面说明为客户端提供 `PROTOORIGIN_MCP_TOKEN`（VS Code 会在首次启动服务时提示输入授权码）。
+
+### 工具范围、安全转发与审计
+
+- 桥接提供四个工具：只读工具 `list_authorized_items` 与 `read_fields`，以及受隔离转发工具 `forward_http` 与 `forward_ssh`。
+- 安全转发模式下，已授权的 HTTP(S) 请求与 SSH 命令在桌面端内部执行并返回脱敏结果，密码、私钥与令牌不会暴露给 AI 客户端。
+- 授权仅在签发它的当前设备和库内生效，锁库后立即暂停所有 AI 访问。可随时在桌面端暂停、恢复或撤销授权，并在“访问记录”查看和清除本机 MCP 调用历史。
 
 ## 从源码构建
 
-两端直接共用 `ui/` 下的静态前端与统一离线图标。以下命令均在项目根目录执行。
-
-### iOS 开发构建
-
-在 Apple Silicon Mac 上安装 Xcode 16 或更高版本及 Rust，执行以下命令安装编译目标并查看可用设备。
-
-```sh
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinations
-```
-
-打开 [Xcode 工程](../ios/ProtoOrigin.xcodeproj)，选择已安装的 iOS 模拟器，使用「Product → Test」运行测试。若 rustup 不在默认目录，可在本机 `ios/Rust.local.xcconfig` 设置 `CARGO_HOME` 和 `RUSTUP_HOME`。Xcode 按目标平台编译共享加密库，模板与字体直接取自 `ui/`。
-
-- **分类管理**　使用分类行右侧菜单重命名或删除。删除后普通条目和回收站条目都归入默认分类。默认分类的名称仅保存在本机，留空恢复为「未分类」。
-- **配对与同步**　用手机扫描桌面接入码，在桌面核对手机完整指纹再批准。配对后会上传当前库的条目和分类。要单独接收已有桌面库，请先建空库。同一条目发生冲突时，在联动页选择本机版本、远端版本或逐字段合并。永久删除会同步至其他终端。
-- **备份与恢复**　将 `.pobackup` 与配套的 `.pokey` 分开保管。恢复时选择主密码或凭据文件。使用凭据时需设置新密码。旧版 iOS `.poenc` 可以导入。恢复创建独立新库，保留原库，请重新配对并导出新库的恢复凭据。
-- **联动**　需同时更新中继和两端客户端。两端保持解锁，手机应用保持前台。条目详情可选择字段发往已核对的桌面端。桌面端签发 MCP 授权时可选择手机审批，90 秒内有效。手机仅能管理自己批准的授权。中继的短时密文只驻留单个服务进程，重启后未领取的消息失效。
-- **本机解锁**　首次建库或改密后在设置中启用 Face ID。生物信息发生变化后用主密码重新解锁并重新启用。
-
-### Android 开发构建
-
-[Android 客户端](../android/) 使用 Kotlin、Jetpack Compose 和 Rust。请安装 JDK 21、Rust 和 Android SDK 命令行工具，设置 `ANDROID_HOME`，并将 `cmdline-tools/latest/bin`、`platform-tools` 和 Cargo 所在目录加入 `PATH`。若 Rust 安装在非默认位置，还需设置 `CARGO_HOME` 和 `RUSTUP_HOME`。
-
-在仓库根目录执行以下命令。最后一条命令会将调试版 APK 安装到已连接的设备或模拟器上。
-
-```sh
-sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
-rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-```
-
-### Windows x64
-
-需要 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK：
-
-```powershell
-rustup target add x86_64-pc-windows-msvc
-.\scripts\build-windows.ps1
-```
+两端桌面平台直接共用 `ui/` 下的静态前端与统一离线图标。以下命令均在项目根目录执行。
 
 ### macOS
 
@@ -170,6 +171,39 @@ rustup target add x86_64-pc-windows-msvc
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./scripts/build-macos.sh --universal
 ./scripts/package-dmg.sh
+```
+
+### Windows x64
+
+需要 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK：
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+.\scripts\build-windows.ps1
+```
+
+### iOS
+
+在 Apple Silicon Mac 上安装 Xcode 16 或更高版本及 Rust，执行以下命令安装编译目标并查看可用设备：
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+xcodebuild -project ios/ProtoOrigin.xcodeproj -scheme ProtoOrigin -showdestinations
+```
+
+打开 [Xcode 工程](../ios/ProtoOrigin.xcodeproj)，选择已安装的 iOS 模拟器，使用「Product → Test」运行测试。若 rustup 不在默认目录，可在本机 `ios/Rust.local.xcconfig` 设置 `CARGO_HOME` 和 `RUSTUP_HOME`。Xcode 按目标平台编译共享加密库，模板与字体直接取自 `ui/`。
+
+### Android
+
+[Android 客户端](../android/) 使用 Kotlin、Jetpack Compose 和 Rust。请安装 JDK 21、Rust 和 Android SDK 命令行工具，设置 `ANDROID_HOME`，并将 `cmdline-tools/latest/bin`、`platform-tools` 和 Cargo 所在目录加入 `PATH`（若 Rust 安装在非默认位置，还需设置 `CARGO_HOME` 和 `RUSTUP_HOME`）。
+
+在仓库根目录执行以下命令。最后一条命令会将调试版 APK 安装到已连接的设备或模拟器上：
+
+```sh
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+./android/gradlew -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ### 发布桌面更新
@@ -218,8 +252,9 @@ docker compose up -d --build
 
 ```text
 proto-origin/
-├── crates/protoorigin-core/  # 两端共用的加密实现与 iOS C 接口
+├── crates/protoorigin-core/  # 桌面与移动端共用的加密实现与 C 接口
 ├── ios/         # SwiftUI 原生客户端和 Xcode 测试
+├── android/     # Kotlin / Jetpack Compose 原生客户端与 Gradle 构建
 ├── src-tauri/   # 桌面保险库、Tauri 2 应用、IPC 与 MCP 桥接程序
 ├── ui/          # 共用静态前端（HTML、CSS、JS、模板与图标）
 ├── relay/       # Python HTTPS 密文中继服务与存储后端
