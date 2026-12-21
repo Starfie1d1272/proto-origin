@@ -979,6 +979,52 @@ fn organize_metadata_requires_switch_trusted_client_and_no_manual_code() -> Resu
         "INVALID_REQUEST"
     );
 
+    // Excluded categories cannot be renamed or assigned as a target category.
+    s.enable(json!({"allow_organize":true,"exclude_categories":[cat_id]}))?;
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "save_category",
+            json!({"id":cat_id,"name":"Blocked Rename"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"category":cat_id})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+
+    // Hidden alias blocks alias updates while name updates still succeed.
+    s.enable(json!({"allow_organize":true,"hidden":["notes","alias"]}))?;
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"alias":"hidden-alias"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+    let renamed_item = s.call(
+        CODEX,
+        "",
+        "update_item_metadata",
+        json!({"item_ref":s.id,"name":"Renamed While Alias Hidden"}),
+    )?;
+    assert_eq!(renamed_item["name"], "Renamed While Alias Hidden");
+
     // Excluded or trashed items return INACCESSIBLE.
     s.enable(json!({"allow_organize":true,"exclude_items":[s.id]}))?;
     assert_eq!(

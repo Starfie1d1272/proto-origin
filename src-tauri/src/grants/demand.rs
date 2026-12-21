@@ -966,6 +966,17 @@ impl Session {
                 };
                 let mut cmd_args = json!({"name": name});
                 if let Some(cat_id) = id {
+                    if p.exclude_categories.contains(cat_id) {
+                        record_audit(
+                            &v.conn,
+                            now,
+                            None,
+                            "save_category",
+                            "inaccessible",
+                            Some(source.label()),
+                        );
+                        bail!("INACCESSIBLE");
+                    }
                     cmd_args["id"] = json!(cat_id);
                 }
                 let result = v.command("category_save", &cmd_args).inspect_err(|e| {
@@ -1036,6 +1047,17 @@ impl Session {
                     item.name = name.to_owned();
                 }
                 if has_alias {
+                    if p.hidden.contains("alias") {
+                        record_audit(
+                            &v.conn,
+                            now,
+                            Some(item_ref),
+                            "update_item_metadata",
+                            "inaccessible",
+                            Some(source.label()),
+                        );
+                        bail!("INACCESSIBLE");
+                    }
                     item.alias = match map.get("alias") {
                         Some(Value::Null) => None,
                         Some(Value::String(s)) => {
@@ -1054,6 +1076,17 @@ impl Session {
                                 None
                             } else {
                                 ensure!(v.category_exists(trimmed)?, "INVALID_REQUEST");
+                                if p.exclude_categories.contains(trimmed) {
+                                    record_audit(
+                                        &v.conn,
+                                        now,
+                                        Some(item_ref),
+                                        "update_item_metadata",
+                                        "inaccessible",
+                                        Some(source.label()),
+                                    );
+                                    bail!("INACCESSIBLE");
+                                }
                                 Some(trimmed.to_owned())
                             }
                         }
