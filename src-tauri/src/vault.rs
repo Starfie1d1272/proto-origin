@@ -525,6 +525,19 @@ impl Vault {
         Ok(categories)
     }
 
+    pub(crate) fn save_item_record(&mut self, item: &Item) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        write_record(
+            &tx,
+            &self.key,
+            &self.id,
+            &item.id,
+            &Record::Item(item.clone()),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn category_order(&self) -> Result<Vec<String>> {
         let raw: Option<String> = self
             .conn

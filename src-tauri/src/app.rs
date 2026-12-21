@@ -655,6 +655,9 @@ pub fn run() {
                             let _ = events.emit("locked", ());
                         }
                         let plan = prepared?;
+                        if matches!(tool, "save_category" | "update_item_metadata") {
+                            state.record_operation(tool);
+                        }
                         let vault = state.vault.as_ref().context("VAULT_LOCKED")?;
                         let mut phone = None;
                         if let crate::grants::AccessPlan::Ready(value) = &plan {
@@ -685,6 +688,8 @@ pub fn run() {
                             if val.get("sync_seconds").is_some() {
                                 show_main_window(&events);
                                 events.emit("mcp-approval", ())?;
+                            } else if matches!(tool, "save_category" | "update_item_metadata") {
+                                let _ = events.emit("changed", ());
                             }
                             Ok(val)
                         }

@@ -475,6 +475,8 @@ pub fn normalize_tool_name(tool: &str) -> &'static str {
         "read_fields" => "read_fields",
         "forward_ssh" => "forward_ssh",
         "forward_http" => "forward_http",
+        "save_category" => "save_category",
+        "update_item_metadata" => "update_item_metadata",
         _ => "unknown",
     }
 }

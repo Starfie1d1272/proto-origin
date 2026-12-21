@@ -816,3 +816,201 @@ fn ssh_reference_checks_exclusions_and_http_capabilities() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn organize_metadata_requires_switch_trusted_client_and_no_manual_code() -> Result<()> {
+    let mut s = Setup::new()?;
+    // Default policy has allow_organize == false.
+    assert!(!load_policy(&s.vault)?.on_demand.allow_organize);
+    s.enable(json!({}))?;
+    assert_eq!(
+        s.call(CODEX, "", "save_category", json!({"name":"Ops"}))
+            .unwrap_err()
+            .to_string(),
+        "INACCESSIBLE"
+    );
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"name":"Renamed"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+
+    s.enable(json!({"allow_organize":true,"read_minutes":5}))?;
+    // Unknown callers are rejected.
+    assert_eq!(
+        s.call(
+            Source::Unknown(7),
+            "",
+            "save_category",
+            json!({"name":"Ops"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+    assert_eq!(
+        s.call(
+            Source::Unknown(7),
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"name":"Renamed"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+
+    // Manual grant tokens are rejected for organize tools.
+    let manual = command(
+        &mut s.vault,
+        "mcp_issue",
+        &json!({"type_scope":{"token":["name"]},"minutes":10}),
+    )?;
+    let token = manual["token"].as_str().unwrap();
+    assert_eq!(
+        s.call(CODEX, token, "save_category", json!({"name":"Ops"}))
+            .unwrap_err()
+            .to_string(),
+        "INACCESSIBLE"
+    );
+    assert_eq!(
+        s.call(
+            CODEX,
+            token,
+            "update_item_metadata",
+            json!({"item_ref":s.id,"name":"Renamed"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+
+    // Create and rename category; uncategorized is rejected.
+    let created = s.call(CODEX, "", "save_category", json!({"name":"  Ops  "}))?;
+    let cat_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["name"], "Ops");
+    assert_eq!(created["mode"], "on_demand");
+
+    let renamed = s.call(
+        CODEX,
+        "",
+        "save_category",
+        json!({"id":cat_id,"name":"  Production Ops  "}),
+    )?;
+    assert_eq!(renamed["id"], cat_id);
+    assert_eq!(renamed["name"], "Production Ops");
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "save_category",
+            json!({"id":"uncategorized","name":"Nope"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INVALID_REQUEST"
+    );
+
+    // Update item metadata and preserve fields/notes verbatim.
+    let before = s.vault.item(&s.id)?;
+    let read_args = json!({"item_ref":s.id,"field_ids":["service"]});
+    let pending = s.call(CODEX, "", "read_fields", read_args.clone())?;
+    s.decide(&pending["approval_id"], 5, "fields")?;
+    assert_eq!(
+        s.call(CODEX, "", "read_fields", read_args.clone())?["fields"]["service"]["value"],
+        "synthetic-api"
+    );
+
+    let updated = s.call(
+        CODEX,
+        "",
+        "update_item_metadata",
+        json!({"item_ref":s.id,"name":"  Integration API  ","alias":"  int-api  ","category":cat_id}),
+    )?;
+    assert_eq!(updated["item_ref"], s.id);
+    assert_eq!(updated["name"], "Integration API");
+    assert_eq!(updated["alias"], "int-api");
+    assert_eq!(updated["category"], cat_id);
+    assert_eq!(updated["mode"], "on_demand");
+
+    let after = s.vault.item(&s.id)?;
+    assert_eq!(after.fields.len(), before.fields.len());
+    for (b, a) in before.fields.iter().zip(after.fields.iter()) {
+        assert_eq!(b.id, a.id);
+        assert_eq!(b.label, a.label);
+        assert_eq!(b.mode, a.mode);
+        assert_eq!(b.value, a.value);
+    }
+    assert_eq!(after.notes, before.notes);
+    assert_eq!(after.expires, before.expires);
+    assert_eq!(after.trashed, before.trashed);
+    assert_eq!(after.trashed_at, before.trashed_at);
+
+    // Old permit bound to previous item hash must be invalidated.
+    assert_eq!(
+        s.call(CODEX, "", "read_fields", read_args)?["status"],
+        "pending"
+    );
+
+    // Clear alias and category; reject unknown category id.
+    let cleared = s.call(
+        CODEX,
+        "",
+        "update_item_metadata",
+        json!({"item_ref":s.id,"alias":"","category":null}),
+    )?;
+    assert!(cleared["alias"].is_null());
+    assert!(cleared["category"].is_null());
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"category":"nonexistent-cat"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INVALID_REQUEST"
+    );
+
+    // Excluded or trashed items return INACCESSIBLE.
+    s.enable(json!({"allow_organize":true,"exclude_items":[s.id]}))?;
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"name":"Blocked"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+    s.enable(json!({"allow_organize":true}))?;
+    s.vault
+        .command("trash", &json!({"id":s.id,"trashed":true}))?;
+    assert_eq!(
+        s.call(
+            CODEX,
+            "",
+            "update_item_metadata",
+            json!({"item_ref":s.id,"name":"Trashed"})
+        )
+        .unwrap_err()
+        .to_string(),
+        "INACCESSIBLE"
+    );
+
+    // Audit records normalize new tool names properly.
+    let audit = command(&mut s.vault, "audit", &json!({}))?.to_string();
+    assert!(audit.contains("save_category"));
+    assert!(audit.contains("update_item_metadata"));
+    assert!(!audit.contains("private-qa-value"));
+    Ok(())
+}
