@@ -42,7 +42,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "list_authorized_items",
-            "description": "未提供授权码且桌面已启用按需授权时可发现条目。requestable_fields 表示可申请字段。返回 pending 时用 get_approval_status 查询。按关键词、条目类型（如 server/token/login/database/rsa）或分类检索当前授权码可访问的条目元数据、允许字段及当前运行模式（direct 直连模式或 forward 安全转发模式）。",
+            "description": "未提供授权码且桌面已启用按需授权时可发现条目。requestable_fields 表示可申请字段。返回 pending 时用 get_approval_status 查询。分类字段获准时返回 category_id；受信任客户端在已启用元数据整理且获准查询时还会看到可整理的 categories（含空分类）。按关键词、条目类型（如 server/token/login/database/rsa）或分类检索当前授权码可访问的条目元数据、允许字段及当前运行模式（direct 直连模式或 forward 安全转发模式）。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -123,7 +123,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "save_category",
-            "description": "新建或重命名分类。仅在桌面端启用按需授权及「允许受信任客户端整理元数据」后可用，且仅限受信任客户端调用；不支持手动授权码或修改未分类。",
+            "description": "新建或重命名分类。仅在桌面端启用按需授权及「允许受信任客户端整理元数据」后可用，且仅限受信任客户端调用；不支持手动授权码或修改未分类。已存在的分类 ID 可从 list_authorized_items 获取。成功后仅返回 ok 和分类 id。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -136,7 +136,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "update_item_metadata",
-            "description": "修改未排除且未移入回收站条目的标题、别名或所属分类，不涉及删除或修改密文字段与备注。仅在桌面端启用按需授权及「允许受信任客户端整理元数据」后可用，且仅限受信任客户端调用；不支持手动授权码。",
+            "description": "修改未排除且未移入回收站条目的标题、别名或所属分类，不涉及删除或修改密文字段与备注。仅在桌面端启用按需授权及「允许受信任客户端整理元数据」后可用，且仅限受信任客户端调用；不支持手动授权码。成功后仅返回 ok 和条目 item_ref。",
             "inputSchema": {
                 "type": "object",
                 "properties": {

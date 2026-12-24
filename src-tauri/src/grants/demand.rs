@@ -7,6 +7,7 @@ use anyhow::{ensure, Context};
 pub struct Policy {
     pub enabled: bool,
     pub ask_metadata: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pub allow_organize: bool,
     pub supplement: bool,
     pub restore_after_unlock: bool,
@@ -24,6 +25,10 @@ pub struct Policy {
     pub expires_seconds: u32,
     pub cooldown_seconds: u32,
     pub phone: Option<Value>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for Policy {
@@ -813,7 +818,13 @@ impl Session {
                 );
                 bail!("INACCESSIBLE");
             }
-            return self.organize(v, &source, p, tool, &args, now);
+            let result = self.organize(v, p, tool, &args, now);
+            let outcome = match &result {
+                Ok(_) => "ok",
+                Err(e) => audit_outcome(&e.to_string()),
+            };
+            record_audit(&v.conn, now, None, tool, outcome, Some(source.label()));
+            return result;
         }
         let Preview {
             op,
@@ -832,6 +843,8 @@ impl Session {
         })?;
         let lookup = tool == "list_authorized_items";
         let expanded = lookup && !manual.is_empty();
+        let discover_categories =
+            lookup && !expanded && known && p.allow_organize && !p.hidden.contains("category");
         let mut grant_id = String::new();
         if let Some(id) = approval {
             let request = self.requests.get_mut(&id).context("APPROVAL_EXPIRED")?;
@@ -923,6 +936,16 @@ impl Session {
             root,
             askpass,
         )?;
+        if let AccessPlan::Ready(payload) = &mut plan {
+            if discover_categories {
+                payload["categories"] = json!(v
+                    .categories()?
+                    .into_iter()
+                    .filter(|category| !p.exclude_categories.contains(&category.id))
+                    .map(|category| json!({"id":category.id,"name":category.name}))
+                    .collect::<Vec<_>>());
+            }
+        }
         if let AccessPlan::Forward { target_summary, .. } = &mut plan {
             // 不把完整 URL 路径、命令或参数写入持久化审计。
             *target_summary = op.target.source.label().to_owned();
@@ -933,7 +956,6 @@ impl Session {
     fn organize(
         &mut self,
         v: &mut Vault,
-        source: &Source,
         p: &Policy,
         tool: &'static str,
         args: &Value,
@@ -942,6 +964,7 @@ impl Session {
         let map = args.as_object().context("INVALID_REQUEST")?;
         match tool {
             "save_category" => {
+                ensure!(!p.hidden.contains("category"), "INACCESSIBLE");
                 let raw_name = map
                     .get("name")
                     .and_then(Value::as_str)
@@ -966,43 +989,12 @@ impl Session {
                 };
                 let mut cmd_args = json!({"name": name});
                 if let Some(cat_id) = id {
-                    if p.exclude_categories.contains(cat_id) {
-                        record_audit(
-                            &v.conn,
-                            now,
-                            None,
-                            "save_category",
-                            "inaccessible",
-                            Some(source.label()),
-                        );
-                        bail!("INACCESSIBLE");
-                    }
+                    ensure!(!p.exclude_categories.contains(cat_id), "INACCESSIBLE");
                     cmd_args["id"] = json!(cat_id);
                 }
-                let result = v.command("category_save", &cmd_args).inspect_err(|e| {
-                    record_audit(
-                        &v.conn,
-                        now,
-                        None,
-                        "save_category",
-                        audit_outcome(&e.to_string()),
-                        Some(source.label()),
-                    );
-                })?;
+                let result = v.command("category_save", &cmd_args)?;
                 let saved_id = result["id"].as_str().context("INVALID_REQUEST")?;
-                record_audit(
-                    &v.conn,
-                    now,
-                    None,
-                    "save_category",
-                    "ok",
-                    Some(source.label()),
-                );
-                Ok(AccessPlan::Ready(json!({
-                    "id": saved_id,
-                    "name": name,
-                    "mode": "on_demand",
-                })))
+                Ok(AccessPlan::Ready(json!({"ok":true,"id":saved_id})))
             }
             "update_item_metadata" => {
                 let item_ref = map
@@ -1015,28 +1007,14 @@ impl Session {
                 let has_alias = map.contains_key("alias");
                 let has_category = map.contains_key("category");
                 ensure!(has_name || has_alias || has_category, "INVALID_REQUEST");
-                let mut item = v.item(item_ref).map_err(|_| {
-                    record_audit(
-                        &v.conn,
-                        now,
-                        Some(item_ref),
-                        "update_item_metadata",
-                        "inaccessible",
-                        Some(source.label()),
+                for field in ["name", "alias", "category"] {
+                    ensure!(
+                        !map.contains_key(field) || !p.hidden.contains(field),
+                        "INACCESSIBLE"
                     );
-                    anyhow!("INACCESSIBLE")
-                })?;
-                if !p.available(&item, now) {
-                    record_audit(
-                        &v.conn,
-                        now,
-                        Some(item_ref),
-                        "update_item_metadata",
-                        "inaccessible",
-                        Some(source.label()),
-                    );
-                    bail!("INACCESSIBLE");
                 }
+                let mut item = v.item(item_ref).map_err(|_| anyhow!("INACCESSIBLE"))?;
+                ensure!(p.available(&item, now), "INACCESSIBLE");
                 if has_name {
                     let name = map
                         .get("name")
@@ -1047,17 +1025,6 @@ impl Session {
                     item.name = name.to_owned();
                 }
                 if has_alias {
-                    if p.hidden.contains("alias") {
-                        record_audit(
-                            &v.conn,
-                            now,
-                            Some(item_ref),
-                            "update_item_metadata",
-                            "inaccessible",
-                            Some(source.label()),
-                        );
-                        bail!("INACCESSIBLE");
-                    }
                     item.alias = match map.get("alias") {
                         Some(Value::Null) => None,
                         Some(Value::String(s)) => {
@@ -1068,48 +1035,28 @@ impl Session {
                     };
                 }
                 if has_category {
-                    item.category = match map.get("category") {
+                    let category = match map.get("category") {
                         Some(Value::Null) => None,
                         Some(Value::String(s)) => {
-                            let trimmed = s.trim();
-                            if trimmed.is_empty() {
-                                None
-                            } else {
-                                ensure!(v.category_exists(trimmed)?, "INVALID_REQUEST");
-                                if p.exclude_categories.contains(trimmed) {
-                                    record_audit(
-                                        &v.conn,
-                                        now,
-                                        Some(item_ref),
-                                        "update_item_metadata",
-                                        "inaccessible",
-                                        Some(source.label()),
-                                    );
-                                    bail!("INACCESSIBLE");
-                                }
-                                Some(trimmed.to_owned())
-                            }
+                            let id = s.trim();
+                            (!id.is_empty() && id != "uncategorized").then_some(id)
                         }
                         _ => bail!("INVALID_REQUEST"),
                     };
+                    ensure!(
+                        !p.exclude_categories
+                            .contains(category.unwrap_or("uncategorized")),
+                        "INACCESSIBLE"
+                    );
+                    if let Some(id) = category {
+                        ensure!(v.category_exists(id)?, "INVALID_REQUEST");
+                    }
+                    ensure_category_move_preserves_grants(v, &item, category, now)?;
+                    item.category = category.map(str::to_owned);
                 }
                 v.save_item_record(&item)?;
                 self.invalidate_item(item_ref);
-                record_audit(
-                    &v.conn,
-                    now,
-                    Some(item_ref),
-                    "update_item_metadata",
-                    "ok",
-                    Some(source.label()),
-                );
-                Ok(AccessPlan::Ready(json!({
-                    "item_ref": item.id,
-                    "name": item.name,
-                    "alias": item.alias,
-                    "category": item.category,
-                    "mode": "on_demand",
-                })))
+                Ok(AccessPlan::Ready(json!({"ok":true,"item_ref":item.id})))
             }
             _ => bail!("UNKNOWN_TOOL"),
         }

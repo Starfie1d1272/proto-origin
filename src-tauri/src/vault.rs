@@ -102,9 +102,9 @@ impl Item {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Category {
-    id: String,
-    name: String,
+pub(crate) struct Category {
+    pub(crate) id: String,
+    pub(crate) name: String,
     #[serde(default)]
     deleted: bool,
 }
@@ -513,7 +513,7 @@ impl Vault {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
-    fn categories(&self) -> Result<Vec<Category>> {
+    pub(crate) fn categories(&self) -> Result<Vec<Category>> {
         let mut categories = vec![];
         for (id, body, _) in self.all_records()? {
             if let Record::Category(category) = self.decode(&id, &body)? {
